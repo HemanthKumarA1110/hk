@@ -1,0 +1,159 @@
+{
+  "baseline": {
+    "trades": 18,
+    "win_rate": 100.0,
+    "total_pnl": 22149.06,
+    "max_drawdown": 0.0,
+    "profit_factor": 22149.06,
+    "expectancy": 1230.5,
+    "cost_model": "brokerage 0.03% + slippage 0.02% per leg; STT 0.1% sell; exchange ~0.00345%; SEBI 0.0001%; stamp 0.015% buy; GST 18% on brokerage+exchange",
+    "use_next_day_execution": true,
+    "data_source": "synthetic_realistic_rng42",
+    "symbols_traded": 8
+  },
+  "walk_forward": {
+    "folds": [
+      {
+        "fold": 0,
+        "train_end": 390,
+        "test_end": 450,
+        "is_pnl": 13489.64,
+        "is_trades": 11,
+        "oos_pnl": 18231.6,
+        "oos_trades": 15,
+        "oos_win_rate": 100.0,
+        "oos_max_drawdown": 0.0
+      }
+    ],
+    "train_bars": 180,
+    "test_bars": 60,
+    "step_bars": 60,
+    "note": "Walk-forward hooks only \u2014 no claim of profitability without reviewed OOS evidence."
+  },
+  "sensitivity": [
+    {
+      "param": "rvol_min",
+      "value": 1.0,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "rvol_min",
+      "value": 1.2,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "rvol_min",
+      "value": 1.5,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "max_pullback_pct",
+      "value": 7.0,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "max_pullback_pct",
+      "value": 10.0,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "max_pullback_pct",
+      "value": 12.0,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "atr_stop_mult",
+      "value": 1.2,
+      "trades": 18,
+      "pnl": 21856.99,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 21856.99
+    },
+    {
+      "param": "atr_stop_mult",
+      "value": 1.5,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    },
+    {
+      "param": "atr_stop_mult",
+      "value": 2.0,
+      "trades": 18,
+      "pnl": 22149.06,
+      "wr": 100.0,
+      "dd": 0.0,
+      "pf": 22149.06
+    }
+  ],
+  "signal_hits_pre_bt": 54,
+  "reject_funnel": [
+    [
+      "rsi_chase",
+      1201
+    ],
+    [
+      "ema_slopes_fail",
+      449
+    ],
+    [
+      "anti_chase",
+      223
+    ],
+    [
+      "no_breakout_confirm",
+      154
+    ],
+    [
+      "no_pullback_peak",
+      140
+    ],
+    [
+      "pullback_too_shallow",
+      65
+    ],
+    [
+      "no_support",
+      22
+    ],
+    [
+      "rsi_floor",
+      6
+    ],
+    [
+      "atr_pct_bounds",
+      4
+    ],
+    [
+      "weak_close_confirm",
+      2
+    ]
+  ]
+}

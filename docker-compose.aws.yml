@@ -86,7 +86,7 @@ services:
   scalping-stream-worker:
     environment:
       <<: *aws-env
-      SCALPING_STREAM_INTERVAL_SEC: "1.0"
+      SCALPING_STREAM_INTERVAL_SEC: "0.15"
     deploy:
       resources:
         limits:

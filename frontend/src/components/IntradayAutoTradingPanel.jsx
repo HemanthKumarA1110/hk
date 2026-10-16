@@ -19,8 +19,9 @@ function buildStrategySettings(strategies) {
   const enabledCodes = getEnabledIntradayCodes()
   const settings = {}
   for (const s of strategies) {
+    const defaultOn = s.live_default_enabled !== false
     settings[s.code] = {
-      enabled: enabledCodes ? enabledCodes.includes(s.code) : true,
+      enabled: enabledCodes ? enabledCodes.includes(s.code) : defaultOn,
     }
   }
   return settings

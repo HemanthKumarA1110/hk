@@ -19,8 +19,9 @@ function buildStrategySettings(strategies) {
   const enabledCodes = getEnabledSwingCodes()
   const settings = {}
   for (const s of strategies) {
+    const defaultOn = s.live_default_enabled !== false
     settings[s.code] = {
-      enabled: enabledCodes ? enabledCodes.includes(s.code) : true,
+      enabled: enabledCodes ? enabledCodes.includes(s.code) : defaultOn,
     }
   }
   return settings
@@ -185,22 +186,34 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
             />
           </label>
           <label className="block text-sm">
+            <span className="text-slate-400">Risk / trade (%)</span>
+            <input
+              type="number"
+              min={0.1}
+              step={0.05}
+              value={cfg.risk_pct ?? 0.75}
+              onChange={(e) => updateDraft('risk_pct', Number(e.target.value))}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+            />
+          </label>
+          <label className="block text-sm">
             <span className="text-slate-400">Max trades / day</span>
             <input
               type="number"
               min={1}
-              value={cfg.max_trades_per_day ?? 5}
+              value={cfg.max_trades_per_day ?? 3}
               onChange={(e) => updateDraft('max_trades_per_day', Number(e.target.value))}
               className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
             />
           </label>
           <label className="block text-sm">
-            <span className="text-slate-400">Max loss / day (₹)</span>
+            <span className="text-slate-400">Daily loss (%)</span>
             <input
               type="number"
-              min={1}
-              value={cfg.max_daily_loss_inr ?? 5000}
-              onChange={(e) => updateDraft('max_daily_loss_inr', Number(e.target.value))}
+              min={0.1}
+              step={0.1}
+              value={cfg.daily_loss_pct ?? 2}
+              onChange={(e) => updateDraft('daily_loss_pct', Number(e.target.value))}
               className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
             />
           </label>
@@ -211,6 +224,41 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
               min={1}
               value={cfg.max_open_positions ?? 5}
               onChange={(e) => updateDraft('max_open_positions', Number(e.target.value))}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+            />
+          </label>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5 mb-4">
+          <label className="block text-sm">
+            <span className="text-slate-400">Min score</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={cfg.score_min ?? 75}
+              onChange={(e) => updateDraft('score_min', Number(e.target.value))}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="text-slate-400">Heat max (%)</span>
+            <input
+              type="number"
+              min={0.5}
+              step={0.25}
+              value={cfg.heat_pct ?? 3}
+              onChange={(e) => updateDraft('heat_pct', Number(e.target.value))}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="text-slate-400">Sector max</span>
+            <input
+              type="number"
+              min={1}
+              value={cfg.sector_max ?? 2}
+              onChange={(e) => updateDraft('sector_max', Number(e.target.value))}
               className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
             />
           </label>
@@ -274,15 +322,30 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-sm">
           <Stat label="Status" value={autoOn ? 'Running' : 'Off'} highlight={autoOn} />
+          <Stat
+            label="Regime"
+            value={desk?.regime?.regime || state.regime || guards.regime || '—'}
+          />
+          <Stat
+            label="Heat"
+            value={`${Number(desk?.heat?.heat_pct ?? state.heat?.heat_pct ?? 0).toFixed(2)}%`}
+          />
           <Stat label="Trades today" value={guards.trades_today ?? state.trades_today ?? 0} />
           <Stat
             label="Daily P&L"
-            value={`₹${Number(guards.daily_pnl ?? state.daily_pnl ?? 0).toLocaleString('en-IN')}`}
-            negative={Number(guards.daily_pnl ?? state.daily_pnl ?? 0) < 0}
+            value={`₹${Number(guards.total_pnl ?? guards.daily_pnl ?? state.daily_pnl ?? 0).toLocaleString('en-IN')}`}
+            negative={Number(guards.total_pnl ?? guards.daily_pnl ?? state.daily_pnl ?? 0) < 0}
           />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm mt-3">
           <Stat
             label="Open positions"
             value={`${guards.open_positions ?? (state.active_positions || []).length}/${guards.max_open_positions ?? cfg.max_open_positions ?? 5}`}
+          />
+          <Stat
+            label="Unrealized"
+            value={`₹${Number(guards.unrealized_pnl ?? 0).toLocaleString('en-IN')}`}
+            negative={Number(guards.unrealized_pnl ?? 0) < 0}
           />
           <Stat
             label="Last run"
@@ -293,6 +356,43 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
             }
           />
         </div>
+
+        {(desk?.candidates || state.last_candidates || []).length > 0 && (
+          <div className="mt-4 overflow-x-auto">
+            <p className="text-xs text-slate-500 uppercase mb-2">Latest candidates</p>
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-slate-500 border-b border-slate-800">
+                  <th className="py-1 text-left pr-3">Symbol</th>
+                  <th className="py-1 text-left pr-3">Strategy</th>
+                  <th className="py-1 text-left pr-3">Score</th>
+                  <th className="py-1 text-left">RS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(desk?.candidates || state.last_candidates || []).slice(0, 8).map((c) => (
+                  <tr key={`${c.symbol}-${c.strategy_code}`} className="border-b border-slate-800/60">
+                    <td className="py-1.5 pr-3 font-medium">{c.symbol?.replace('-EQ', '')}</td>
+                    <td className="py-1.5 pr-3 font-mono text-violet-300">{c.strategy_code}</td>
+                    <td className="py-1.5 pr-3">{Number(c.score || 0).toFixed(1)}</td>
+                    <td className="py-1.5">{c.rs != null ? Number(c.rs).toFixed(2) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {(desk?.rejections || state.last_rejections || []).length > 0 && (
+          <ul className="mt-3 text-xs text-slate-500 space-y-1">
+            <li className="text-slate-400 uppercase tracking-wide">Recent rejections</li>
+            {(desk?.rejections || state.last_rejections || []).slice(0, 5).map((r, i) => (
+              <li key={`${r.symbol}-${i}`}>
+                • {r.symbol}: {(r.reasons || []).join(', ')}
+              </li>
+            ))}
+          </ul>
+        )}
 
         {(guards.alerts || []).length > 0 && (
           <ul className="mt-3 text-xs text-amber-300/90 space-y-1">

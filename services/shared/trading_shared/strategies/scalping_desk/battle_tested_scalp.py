@@ -32,6 +32,9 @@ IST = ZoneInfo("Asia/Kolkata")
 # Session: fixed battle-tested windows (IST).
 SESSION_WINDOWS = ((9, 20, 10, 30), (13, 30, 14, 45))
 SESSION_WINDOW_LABELS = ("09:20–10:30", "13:30–14:45")
+# When battle windows are off: continuous cash session until 3:00 PM IST.
+FULL_SESSION_WINDOW = (9, 20, 15, 0)
+FULL_SESSION_LABEL = "09:20–15:00"
 MARKET_OPEN = (9, 15)
 MARKET_CLOSE = (15, 30)
 SKIP_OPEN_MINUTES = 5
@@ -67,15 +70,40 @@ def _to_ist(ts: Any) -> datetime | None:
     return dt.astimezone(IST)
 
 
+def _minutes_of_day(ist: datetime) -> int:
+    return ist.hour * 60 + ist.minute
+
+
+def _in_clock_window(minutes: int, h1: int, m1: int, h2: int, m2: int) -> bool:
+    return (h1 * 60 + m1) <= minutes < (h2 * 60 + m2)
+
+
 def _active_battle_window(ts: Any) -> str | None:
     ist = _to_ist(ts)
     if ist is None or ist.weekday() >= 5:
         return None
-    minutes = ist.hour * 60 + ist.minute
+    minutes = _minutes_of_day(ist)
     for (h1, m1, h2, m2), label in zip(SESSION_WINDOWS, SESSION_WINDOW_LABELS, strict=True):
-        if (h1 * 60 + m1) <= minutes < (h2 * 60 + m2):
+        if _in_clock_window(minutes, h1, m1, h2, m2):
             return label
     return None
+
+
+def _active_full_session_window(ts: Any) -> str | None:
+    """09:20–15:00 IST weekdays (battle windows disabled)."""
+    ist = _to_ist(ts)
+    if ist is None or ist.weekday() >= 5:
+        return None
+    h1, m1, h2, m2 = FULL_SESSION_WINDOW
+    if _in_clock_window(_minutes_of_day(ist), h1, m1, h2, m2):
+        return FULL_SESSION_LABEL
+    return None
+
+
+def _active_session_window(ts: Any, *, battle_session_enabled: bool = True) -> str | None:
+    if battle_session_enabled:
+        return _active_battle_window(ts)
+    return _active_full_session_window(ts)
 
 
 def _resolve_live_session_ts(ts: Any) -> Any:
@@ -99,36 +127,46 @@ def in_battle_session(
     mtf_context: dict[str, Any] | None = None,
     macro_inputs: dict[str, Any] | None = None,
     signal_type: str | None = None,
+    battle_session_enabled: bool = True,
 ) -> bool:
-    """Fixed battle windows: 09:20–10:30 and 13:30–14:45 IST (Mon–Fri)."""
+    """Battle windows, or 09:20–15:00 IST when battle_session_enabled is False."""
     if ts is None and df is not None and len(df):
         ts = df.iloc[-1].get("timestamp")
     ts = _resolve_live_session_ts(ts)
-    return _active_battle_window(ts) is not None
+    return _active_session_window(ts, battle_session_enabled=bool(battle_session_enabled)) is not None
 
 
 def evaluate_battle_session(
     ts: Any = None,
     *,
     instrument_key: str = "nifty50",
+    battle_session_enabled: bool = True,
 ) -> dict[str, Any]:
     """Structured session status for desk UI and market context."""
-    active = _active_battle_window(ts)
+    enabled = bool(battle_session_enabled)
+    active = _active_session_window(ts, battle_session_enabled=enabled)
     ok = active is not None
     ist = _to_ist(ts)
+    windows = list(SESSION_WINDOW_LABELS) if enabled else [FULL_SESSION_LABEL]
+    outside = (
+        "outside 09:20–10:30 / 13:30–14:45 IST"
+        if enabled
+        else "outside 09:20–15:00 IST"
+    )
     return {
         "session_ok": ok,
-        "mode": "battle_windows",
-        "windows": list(SESSION_WINDOW_LABELS),
+        "mode": "battle_windows" if enabled else "full_session",
+        "battle_session_enabled": enabled,
+        "windows": windows,
         "active_window": active,
         "checks": {
             "battle_window": {
                 "ok": ok,
-                "detail": f"inside {active} IST" if ok else "outside 09:20–10:30 / 13:30–14:45 IST",
+                "detail": f"inside {active} IST" if ok else outside,
             }
         },
         "failed": [] if ok else ["battle_window"],
-        "summary": f"battle window {active}" if ok else "outside battle windows (09:20–10:30 / 13:30–14:45 IST)",
+        "summary": f"{'battle' if enabled else 'full'} session {active}" if ok else outside,
         "evaluated_at": ist.isoformat() if ist else None,
         "instrument_key": instrument_key,
     }
@@ -137,11 +175,17 @@ def evaluate_battle_session(
 def precompute_battle_session_mask(
     data: pd.DataFrame,
     instrument_key: str = "nifty50",
+    *,
+    battle_session_enabled: bool = True,
 ) -> list[bool]:
     """Fast per-bar mask for backtest replay."""
     if data is None or data.empty:
         return []
-    return [_active_battle_window(row.get("timestamp")) is not None for _, row in data.iterrows()]
+    enabled = bool(battle_session_enabled)
+    return [
+        _active_session_window(row.get("timestamp"), battle_session_enabled=enabled) is not None
+        for _, row in data.iterrows()
+    ]
 
 
 def is_expiry_day(ts: Any, instrument_key: str) -> bool:
@@ -267,6 +311,7 @@ def evaluate_ema_crossover_rsi(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """EMA 9/21 crossover confirmed by RSI — primary Nifty & BankNifty setup."""
     if len(df) < 25:
@@ -283,7 +328,9 @@ def evaluate_ema_crossover_rsi(
     row = data.iloc[-1]
     ts = row.get("timestamp")
 
-    if not skip_session and not in_battle_session(ts, df=data, instrument_key=instrument_key):
+    if not skip_session and not in_battle_session(
+        ts, df=data, instrument_key=instrument_key, battle_session_enabled=battle_session_enabled
+    ):
         return None
     if _expiry_blocks_entry(ts, instrument_key):
         return None
@@ -363,6 +410,7 @@ def evaluate_orb_breakout(
     instrument_key: str = "banknifty",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """Opening-range breakout — Nifty / Bank Nifty battle setup."""
     if len(df) < 30:
@@ -388,7 +436,9 @@ def evaluate_orb_breakout(
     prev = data.iloc[-2]
     ts = row.get("timestamp")
 
-    if not skip_session and not in_battle_session(ts, df=data, instrument_key=instrument_key):
+    if not skip_session and not in_battle_session(
+        ts, df=data, instrument_key=instrument_key, battle_session_enabled=battle_session_enabled
+    ):
         return None
     if _expiry_blocks_entry(ts, instrument_key):
         return None
@@ -588,6 +638,7 @@ def evaluate_battle_best(
     fixed_strategy_id: str | None = None,
     skip_session: bool = False,
     enriched: bool = False,
+    battle_session_enabled: bool = True,
 ) -> tuple[ScalpSignal | None, dict[str, Any]]:
     """Pick battle-tested strategy for instrument."""
     if instrument_key == "banknifty" and fixed_strategy_id is None:
@@ -611,6 +662,7 @@ def evaluate_battle_best(
         "instrument_key": instrument_key,
         "params": params,
         "skip_session": skip_session,
+        "battle_session_enabled": battle_session_enabled,
     }
     for sid in order:
         reg = BATTLE_REGISTRY.get(sid)

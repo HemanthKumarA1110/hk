@@ -122,7 +122,7 @@ export default function SymbolLookupInput({
       )}
       {open && !loading && input.trim().length >= 1 && suggestions.length === 0 && (
         <div className="absolute z-20 mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-500">
-          No NSE equity matches. Connect Angel One for live search.
+          No NSE equity matches. Connect a broker for live search.
         </div>
       )}
     </div>

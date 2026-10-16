@@ -36,6 +36,20 @@ MIN_TRADE_GAP_MINUTES = 5
 FORCE_EXIT_HOUR_IST = (15, 15)
 DEFAULT_MAX_TRADES = 3
 
+# When max_lots_per_trade is 0/unset, default to one exchange-legal freeze order.
+# Prevents capital-utilization + bogus ₹1 premium from spraying thousands of lots.
+DEFAULT_MAX_LOTS_PER_TRADE: dict[str, int] = {
+    "nifty50": 9,  # floor(600/65)
+    "banknifty": 20,  # floor(600/30) — one freeze chunk
+}
+# Absolute ceiling even if config asks for more (allows at most 2 freeze chunks).
+HARD_MAX_LOTS_PER_TRADE: dict[str, int] = {
+    "nifty50": 18,  # 2 × freeze
+    "banknifty": 40,  # 2 × freeze at lot 30
+}
+# Reject sizing/entry when option premium is unrealistically low (fake LTP / ₹1.0 echo).
+MIN_OPTION_PREMIUM_INR = 5.0
+
 STRATEGY_VERSION = 8
 STRATEGY_LABEL = "Battle-Tested Scalp"
 

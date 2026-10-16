@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from datetime import date, datetime, timezone
 
 import redis
 from sqlalchemy.orm import Session
 
-from trading_shared.ai.constants import REDIS_AI_DECISIONS_KEY
+from trading_shared.admin.desk_pnl import aggregate_today_desk_pnl
 from trading_shared.ai.journal_analyzer import JournalAnalyzer
 from trading_shared.ai.orchestrator import AIOrchestrator
 from trading_shared.config import get_settings
@@ -27,8 +26,24 @@ class AdminOverviewAggregator:
         self.market_bus = MarketRedisBus(self.settings.REDIS_URL)
         self.risk = RiskManager(self.settings.REDIS_URL)
 
-    def overview(self) -> dict:
+    def overview(self, user_id: int | None = None) -> dict:
         journal = JournalAnalyzer(self.db).analyze()
+        desk_pnl = (
+            aggregate_today_desk_pnl(self.db, user_id)
+            if user_id is not None
+            else {
+                "total_pnl": 0.0,
+                "realized_pnl": 0.0,
+                "unrealized_pnl": 0.0,
+                "win_rate": 0.0,
+                "total_trades": 0,
+                "pnl_scope": "today_desks",
+                "pnl_definition": (
+                    "Today's realized + unrealized P&L across scalping, intraday, and swing desks"
+                ),
+                "breakdown": {},
+            }
+        )
         ai_cached = AIOrchestrator.get_cached()
         risk = self.risk.status()
         stream = self.market_bus.get_stream_status() or {}
@@ -49,9 +64,15 @@ class AdminOverviewAggregator:
         return {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "summary": {
-                "total_pnl": journal.get("total_pnl", 0),
-                "win_rate": journal.get("win_rate", 0),
-                "total_trades": journal.get("total_trades", 0),
+                # Prefer live desk P&L for the signed-in user — not seed journal rows.
+                "total_pnl": desk_pnl.get("total_pnl", 0),
+                "realized_pnl": desk_pnl.get("realized_pnl", 0),
+                "unrealized_pnl": desk_pnl.get("unrealized_pnl", 0),
+                "win_rate": desk_pnl.get("win_rate", 0),
+                "total_trades": desk_pnl.get("total_trades", 0),
+                "pnl_scope": desk_pnl.get("pnl_scope"),
+                "pnl_definition": desk_pnl.get("pnl_definition"),
+                "desk_breakdown": desk_pnl.get("breakdown") or {},
                 "ai_approved": len(ai_cached.get("approved", [])),
                 "ai_rejected": ai_cached.get("rejected_count", 0),
                 "signal_counts": {

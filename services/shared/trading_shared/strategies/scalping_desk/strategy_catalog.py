@@ -287,6 +287,8 @@ def normalize_desk_config(config: dict[str, Any], instrument_key: str) -> dict[s
     cfg["option_execution_policy"] = "buy_only"
     if "expiry_restrictions_enabled" not in cfg:
         cfg["expiry_restrictions_enabled"] = True
+    if "battle_session_enabled" not in cfg:
+        cfg["battle_session_enabled"] = True
     if "ai_daily_stop_enabled" not in cfg:
         cfg["ai_daily_stop_enabled"] = True
     # Full-capital sizing: drop legacy 2-lot / 95% caps on catalog migrate.

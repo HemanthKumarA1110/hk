@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import pandas as pd
 
+from trading_shared.strategies.swing_desk.exits import layered_exit_check, update_trailing_layers
 from trading_shared.strategies.swing_desk.session import swing_low
+from trading_shared.strategies.swing_desk.sizing import atr_stop
 from trading_shared.strategies.swing_desk.strategies.base import SwingSignal, SwingStrategy
 
 RSI_ENTRY = 35
 RSI_EXIT = 58
-MAX_STOP_PCT = 4.5
+ATR_STOP_MULT = 2.0
 
 
 class RsiMeanReversionStrategy(SwingStrategy):
@@ -26,8 +28,9 @@ class RsiMeanReversionStrategy(SwingStrategy):
         rsi_val = float(row["rsi14"])
         prev_rsi = float(prev["rsi14"])
         ema200 = float(row["ema200"])
+        atr_val = float(row.get("atr14") or 0)
 
-        if close <= ema200 * 1.005:
+        if close <= ema200 * 1.005 or atr_val <= 0:
             return None
         if rsi_val >= RSI_ENTRY or rsi_val <= prev_rsi:
             return None
@@ -37,15 +40,17 @@ class RsiMeanReversionStrategy(SwingStrategy):
         if vol <= vol_avg:
             return None
 
-        swing_stop = swing_low(df, idx, 5)
-        pct_stop = round(close * (1 - MAX_STOP_PCT / 100), 2)
-        stop = max(swing_stop, pct_stop)
+        if ema200 > 0 and close < ema200 - 1.5 * atr_val:
+            return None
+
+        structural = swing_low(df, idx, 5)
+        stop = atr_stop(close, atr_val, mult=ATR_STOP_MULT, floor_stop=structural)
         if stop >= close:
             return None
 
         return SwingSignal(
             entry=close,
-            stoploss=round(stop, 2),
+            stoploss=stop,
             strategy_id=self.id,
             strategy_code=self.code,
             max_hold_days=self.max_hold_days,
@@ -56,17 +61,12 @@ class RsiMeanReversionStrategy(SwingStrategy):
             return None
         row = df.iloc[idx]
         prev = df.iloc[idx - 1]
-        close = float(row["close"])
-        entry = float(position["entry_price"])
-        risk = entry - float(position["stoploss"])
-        target = entry + 2.2 * risk if risk > 0 else entry * 1.06
+        update_trailing_layers(position, row)
 
-        if self._hold_days_exceeded(position, idx):
-            return close, "max_hold"
-        if close >= target:
-            return close, "target"
+        hit = layered_exit_check(position, df, idx, target_r=2.2, time_stop_fraction=0.8)
+        if hit:
+            return hit
+
         if float(prev["rsi14"]) <= RSI_EXIT and float(row["rsi14"]) > RSI_EXIT:
-            return close, "rsi_exit"
-        if self._stop_hit(position, row):
-            return float(position["stoploss"]), "stoploss"
+            return float(row["close"]), "rsi_exit"
         return None

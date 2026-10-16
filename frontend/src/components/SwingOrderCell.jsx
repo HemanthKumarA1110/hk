@@ -109,7 +109,7 @@ export default function SwingOrderCell({
       )}
       {!canTrade && (
         <p className="text-[10px] text-rose-400 mt-1">
-          Connect Angel One before placing live orders
+          Connect a broker before placing live orders
         </p>
       )}
     </div>

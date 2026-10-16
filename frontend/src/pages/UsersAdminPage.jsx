@@ -221,7 +221,7 @@ export default function UsersAdminPage() {
       setBrokerStatus(connectResult)
       flash(
         connectResult.connected
-          ? `Angel One connected for ${selected.username}`
+          ? `Broker connected for ${selected.username}`
           : connectResult.error || `Connect incomplete for ${selected.username}`,
         !connectResult.connected
       )
@@ -264,7 +264,7 @@ export default function UsersAdminPage() {
       setEditingBroker(false)
       flash(
         connectResult.connected
-          ? `Angel One connected for ${selected.username}`
+          ? `Broker connected for ${selected.username}`
           : connectResult.error || `Credentials saved for ${selected.username}; connect incomplete`
       )
       setBrokerForm(EMPTY_BROKER)
@@ -284,7 +284,7 @@ export default function UsersAdminPage() {
         <p className="text-amber-400 text-xs uppercase tracking-widest">Admin</p>
         <h2 className="text-2xl sm:text-3xl font-bold mt-1">Users & API Access</h2>
         <p className="text-slate-400 mt-1 text-sm sm:text-base">
-          Create users, control which pages they can open, reset passwords, and configure Angel One credentials.
+          Create users, control which pages they can open, reset passwords, and configure broker credentials.
         </p>
       </header>
 
@@ -557,7 +557,7 @@ export default function UsersAdminPage() {
           </section>
 
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <h3 className="font-semibold mb-1">Angel One API · {selected.username}</h3>
+            <h3 className="font-semibold mb-1">Broker API · {selected.username}</h3>
             <p className="text-slate-500 text-sm mb-3">
               Credentials are encrypted with ENCRYPTION_KEY and stored per user_id. Connect reuses saved
               secrets — only enter fields when creating or changing them.

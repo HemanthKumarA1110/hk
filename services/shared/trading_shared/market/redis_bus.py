@@ -52,7 +52,7 @@ class MarketRedisBus:
         raw = self.client.get(REDIS_SCAN_KEY)
         return json.loads(raw) if raw else None
 
-    def store_option_chain(self, underlying: str, payload: dict[str, Any], ttl: int = 120) -> None:
+    def store_option_chain(self, underlying: str, payload: dict[str, Any], ttl: int = 600) -> None:
         key = f"{REDIS_OPTION_CHAIN_PREFIX}:{underlying}"
         self.client.setex(key, ttl, json.dumps(payload))
         self.client.publish(PUBSUB_OPTION_CHAIN, json.dumps(payload))
@@ -68,7 +68,7 @@ class MarketRedisBus:
         raw = self.client.get(REDIS_SECTOR_STRENGTH_KEY)
         return json.loads(raw) if raw else None
 
-    def store_stream_status(self, payload: dict[str, Any], ttl: int = 30) -> None:
+    def store_stream_status(self, payload: dict[str, Any], ttl: int = 120) -> None:
         self.client.setex(REDIS_STREAM_STATUS_KEY, ttl, json.dumps(payload))
 
     def get_stream_status(self) -> dict[str, Any] | None:

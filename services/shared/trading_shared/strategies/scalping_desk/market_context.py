@@ -80,11 +80,20 @@ def in_trading_session(
     tick: dict[str, Any] | None = None,
     mtf_context: dict[str, Any] | None = None,
     macro_inputs: dict[str, Any] | None = None,
+    battle_session_enabled: bool = True,
 ) -> bool:
-    """Fixed battle-tested scalp windows."""
+    """Battle windows, or 09:20–15:00 IST when battle session is off."""
     from trading_shared.strategies.scalping_desk.battle_tested_scalp import in_battle_session
 
-    return in_battle_session(now, df=df, instrument_key=instrument_key, tick=tick, mtf_context=mtf_context, macro_inputs=macro_inputs)
+    return in_battle_session(
+        now,
+        df=df,
+        instrument_key=instrument_key,
+        tick=tick,
+        mtf_context=mtf_context,
+        macro_inputs=macro_inputs,
+        battle_session_enabled=battle_session_enabled,
+    )
 
 
 def build_market_context(
@@ -97,6 +106,7 @@ def build_market_context(
     mtf_context: dict[str, Any] | None = None,
     macro_inputs: dict[str, Any] | None = None,
     pre_enriched: bool = False,
+    battle_session_enabled: bool = True,
 ) -> dict[str, Any]:
     """Aggregate live context for AI strategy selection."""
     from trading_shared.strategies.scalping_desk.engine import enrich_candles
@@ -132,7 +142,9 @@ def build_market_context(
     ts = row.get("timestamp") if row is not None else None
     if tick is not None:
         ts = _resolve_live_session_ts(ts)
-    battle = evaluate_battle_session(ts, instrument_key=key)
+    battle = evaluate_battle_session(
+        ts, instrument_key=key, battle_session_enabled=battle_session_enabled
+    )
 
     return {
         "regime": regime.value,

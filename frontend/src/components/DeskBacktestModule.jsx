@@ -189,7 +189,7 @@ export default function DeskBacktestModule({
 
             {autoPick
 
-              ? 'Auto-picks top Nifty 50 stocks · last 60 days · Angel One 5m data when broker connected'
+              ? 'Auto-picks top Nifty 50 stocks · last 60 days · broker 5m data when connected'
 
               : engine === 'swing'
 
@@ -459,7 +459,7 @@ export default function DeskBacktestModule({
 
             />
 
-            Use demo synthetic data (uncheck for Angel One — broker must be connected)
+            Use demo synthetic data (uncheck for live broker history — broker must be connected)
 
           </label>
 

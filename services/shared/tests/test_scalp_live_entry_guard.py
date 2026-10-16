@@ -61,24 +61,74 @@ def test_cap_qty_and_max_lots_for_freeze():
 
 
 def test_utilization_lots_uses_full_capital_and_splits_freeze():
+    from trading_shared.strategies.scalping_desk.constants import (
+        DEFAULT_MAX_LOTS_PER_TRADE,
+        HARD_MAX_LOTS_PER_TRADE,
+    )
+
     sized = compute_utilization_lots(
         "banknifty",
         deployable_capital=100_000,
-        option_premium=4.65,
+        option_premium=11.1,
         config={"max_trades_per_day": 5, "max_lots_per_trade": 0},
         state={"trades_today": 0, "daily_pnl": 0, "session_start_capital": 100_000, "active_trades": []},
     )
     assert sized["action"] == "TRADE"
-    expected = int((100_000 * 0.97) // (4.65 * 30))
-    assert sized["lots"] == expected
-    assert sized["lots"] > 20
-    assert sized["split_orders"] > 1
-    assert "split" in sized["reason"].lower()
+    uncapped = int((100_000 * 0.97) // (11.1 * 30))
+    assert uncapped > DEFAULT_MAX_LOTS_PER_TRADE["banknifty"]
+    assert sized["lots"] == DEFAULT_MAX_LOTS_PER_TRADE["banknifty"]
+    assert sized["lots"] <= HARD_MAX_LOTS_PER_TRADE["banknifty"]
+    assert sized["max_lots_applied"] == DEFAULT_MAX_LOTS_PER_TRADE["banknifty"]
     from trading_shared.execution.qty import chunk_order_qty
 
     chunks = chunk_order_qty(sized["lots"] * 30, 30)
     assert chunks[0] == 600
     assert sum(chunks) == sized["lots"] * 30
+    assert all(c <= 600 for c in chunks)
+
+
+def test_utilization_rejects_fake_one_rupee_premium():
+    out = compute_utilization_lots(
+        "banknifty",
+        100_000,
+        1.0,
+        config={"max_trades_per_day": 5, "max_lots_per_trade": 0},
+        state={"trades_today": 0, "session_start_capital": 100_000},
+    )
+    assert out["action"] == "HALT"
+    assert out["lots"] == 0
+    assert "minimum" in out["reason"].lower()
+
+
+def test_utilization_hard_caps_never_thousands():
+    from trading_shared.strategies.scalping_desk.constants import HARD_MAX_LOTS_PER_TRADE
+
+    out = compute_utilization_lots(
+        "banknifty",
+        5_000_000,
+        8.0,
+        config={"max_trades_per_day": 5, "max_lots_per_trade": 0},
+        state={"trades_today": 0, "session_start_capital": 5_000_000},
+        lot_size=30,
+    )
+    assert out["action"] == "TRADE"
+    assert out["lots"] <= HARD_MAX_LOTS_PER_TRADE["banknifty"]
+    assert out["lots"] < 100
+
+
+def test_utilization_uses_live_lot_size_override():
+    out = compute_utilization_lots(
+        "banknifty",
+        50_000,
+        50.0,
+        config={"max_trades_per_day": 5, "max_lots_per_trade": 2},
+        state={"trades_today": 0, "session_start_capital": 50_000},
+        lot_size=35,
+    )
+    assert out["action"] == "TRADE"
+    assert out["lot_size"] == 35
+    assert out["lots"] == 2
+    assert out["exchange_freeze_lots"] == 17  # floor(600/35)
 
 
 def test_parse_insufficient_funds_and_affordable_lots():
@@ -128,6 +178,18 @@ def test_utilization_honors_max_lots():
     )
     assert out["action"] == "TRADE"
     assert out["lots"] == 2
+
+
+def test_chunk_order_qty_banknifty_lot_variants():
+    from trading_shared.execution.qty import chunk_order_qty, max_lots_per_order
+
+    for lot in (15, 25, 30, 35):
+        freeze_lots = max_lots_per_order(lot)
+        qty = freeze_lots * lot * 2 + lot
+        chunks = chunk_order_qty(qty, lot)
+        assert all(c % lot == 0 for c in chunks)
+        assert all(c <= 600 for c in chunks)
+        assert sum(chunks) == (qty // lot) * lot
 
 
 def test_entry_lock_blocks_second_acquire():

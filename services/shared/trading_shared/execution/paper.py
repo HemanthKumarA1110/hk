@@ -14,9 +14,8 @@ import redis
 from sqlalchemy.orm import Session
 
 from trading_shared.broker.angel_one.constants import INDEX_TOKENS
-from trading_shared.broker.angel_one.exceptions import AngelOneAPIError, AngelOneAuthError
 from trading_shared.broker.angel_one.schemas import LTPRequest
-from trading_shared.broker.angel_one.session_manager import AngelOneSessionManager
+from trading_shared.broker.gateway import BrokerAPIError, BrokerAuthError, BrokerGateway
 from trading_shared.config import get_settings
 from trading_shared.execution.executor import OrderRejectedError
 from trading_shared.market.constants import NSE_CM, NSE_FO
@@ -97,7 +96,7 @@ class PaperTradeExecutor:
         self.risk = RiskManager(self.settings.REDIS_URL)
         self.scrip = ScripMasterService(self.redis)
         self.market_bus = MarketRedisBus(self.settings.REDIS_URL)
-        self.session_manager = AngelOneSessionManager(db, self.redis)
+        self.session_manager = BrokerGateway(db, self.redis)
 
     async def place_order(
         self,
@@ -424,12 +423,12 @@ class PaperTradeExecutor:
         exchange_type = NSE_FO if exchange.upper() == "NFO" else NSE_CM
         tick = self.market_bus.get_tick(exchange_type, token)
         if tick and tick.get("ltp"):
-            return float(tick["ltp"]), "angel_stream"
+                return float(tick["ltp"]), "live_stream"
 
         if exchange.upper() != "NFO":
             tick = self.market_bus.get_tick(NSE_CM, token)
             if tick and tick.get("ltp"):
-                return float(tick["ltp"]), "angel_stream"
+                return float(tick["ltp"]), "live_stream"
 
         try:
             client = await self.session_manager.get_client_for_user(self.user_id)
@@ -438,15 +437,15 @@ class PaperTradeExecutor:
             )
             ltp = extract_ltp_from_response(response, token)
             if ltp is not None and ltp > 0:
-                return float(ltp), "angel_ltp"
-        except (AngelOneAuthError, AngelOneAPIError, TypeError, ValueError):
-            logger.debug("Angel LTP fetch failed for %s", symbol, exc_info=True)
+                return float(ltp), "broker_ltp"
+        except (BrokerAuthError, BrokerAPIError, TypeError, ValueError):
+            logger.debug("Broker LTP fetch failed for %s", symbol, exc_info=True)
 
         if cached_ltp and float(cached_ltp) > 0:
             return float(cached_ltp), "cached"
 
         raise OrderRejectedError(
-            "Live market price unavailable. Connect Angel One and start the market stream for paper trading."
+            "Live market price unavailable. Connect broker and start the market stream for paper trading."
         )
 
     async def _resolve_symbol(
@@ -457,6 +456,13 @@ class PaperTradeExecutor:
             exchange, cleaned = cleaned.split(":", 1)
         cleaned = cleaned.replace(" ", "")
         if cleaned in ("NIFTY", "BANKNIFTY"):
+            try:
+                await self.scrip.refresh(force=False)
+                inst = self.scrip.index_token(cleaned)
+                if inst:
+                    return inst.symbol, inst.token, inst.exchange or "NSE"
+            except Exception:
+                pass
             meta = INDEX_TOKENS[cleaned]
             return meta["tradingsymbol"], meta["symboltoken"], meta["exchange"]
 

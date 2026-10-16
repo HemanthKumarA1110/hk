@@ -54,6 +54,7 @@ def run_intraday_strategy_backtest(
         minutes_to_time,
     )
     from trading_shared.strategies.intraday_desk.strategies.orb import OpeningRangeBreakout
+    from trading_shared.strategies.intraday_desk.strategies.orb_vwap_adx import OrbVwapAdxFilter
     from trading_shared.strategies.intraday_desk.strategies.vwap_orb_trend import VwapOrbTrendFilter
 
     force_exit = None
@@ -65,15 +66,22 @@ def run_intraday_strategy_backtest(
             ema_periods=[9, 21, int(orb_params["ema_period"])],
             vol_lookback=int(orb_params["vol_lookback"]),
             ema_trend_period=int(orb_params["ema_period"]),
+            atr_period=int(orb_params.get("atr_period") or 14),
         )
         strategy = OpeningRangeBreakout(orb_params)
         force_exit = minutes_to_time(int(orb_params["force_exit_min"]))
+        if params and "risk_pct" in params:
+            risk_pct = float(params["risk_pct"])
+        elif orb_params.get("risk_pct") is not None:
+            risk_pct = float(orb_params["risk_pct"])
     elif strategy_code == "INTRA-VWAP-ORB":
         strategy = VwapOrbTrendFilter(params)
+        trail_p = int(getattr(strategy, "trail_ema_period", strategy.ema_fast) or strategy.ema_fast)
+        ema_periods = sorted({strategy.ema_fast, strategy.ema_slow, trail_p, 5, 8, 13})
         prepared = enrich_intraday_frame(
             df,
             or_end=strategy.or_end,
-            ema_periods=[strategy.ema_fast, strategy.ema_slow],
+            ema_periods=ema_periods,
             vol_lookback=strategy.vol_lookback,
             ema_trend_period=strategy.ema_slow,
             atr_period=strategy.atr_period,
@@ -83,15 +91,33 @@ def run_intraday_strategy_backtest(
             risk_pct = float(params["risk_pct"])
         elif getattr(strategy, "risk_pct", None) is not None:
             risk_pct = float(strategy.risk_pct)
+    elif strategy_code == "INTRA-ORB-VWAP-ADX":
+        strategy = OrbVwapAdxFilter(params)
+        ema_periods = sorted({strategy.ema_fast, strategy.ema_slow, 20, 50})
+        prepared = enrich_intraday_frame(
+            df,
+            or_end=strategy.or_end,
+            ema_periods=ema_periods,
+            vol_lookback=strategy.vol_lookback,
+            ema_trend_period=strategy.ema_slow,
+            atr_period=strategy.atr_period,
+            adx_period=int(strategy.params.get("adx_period") or 14),
+        )
+        force_exit = strategy.force_exit
+        if params and "risk_pct" in params:
+            risk_pct = float(params["risk_pct"])
+        elif getattr(strategy, "risk_pct", None) is not None:
+            risk_pct = float(strategy.risk_pct)
     else:
         prepared = enrich_for_strategy(df, strategy_code)
-        strategy = get_strategy(strategy_code=strategy_code)
+        strategy = get_strategy(strategy_code=strategy_code, params=params)
 
     max_trades_per_day = int(getattr(strategy, "max_trades_per_day", 1) or 1)
 
     capital = initial_capital
     equity_curve: list[float] = []
     trades: list[BacktestTrade] = []
+    trade_extras: list[dict] = []
     position = None
     daily_trade_count: dict = {}
 
@@ -152,6 +178,14 @@ def run_intraday_strategy_backtest(
                 costs = transaction_cost(position["entry_price"], exit_price, close_qty)
                 pnl = round(gross - costs, 2)
                 notional = position["entry_price"] * close_qty
+                entry_px = float(position["entry_price"])
+                init_stop = float(position.get("initial_stoploss") or position["stoploss"])
+                risk_per_unit = abs(entry_px - init_stop)
+                r_multiple = (
+                    round((pnl + costs) / (risk_per_unit * close_qty), 4)
+                    if risk_per_unit > 0 and close_qty > 0
+                    else 0.0
+                )
                 trades.append(
                     BacktestTrade(
                         entry_ts=position["entry_ts"],
@@ -168,6 +202,16 @@ def run_intraday_strategy_backtest(
                         exit_reason=exit_reason,
                     )
                 )
+                # Attach extended fields on the dict after to_dict via side channel list.
+                trade_extras.append(
+                    {
+                        "gross_pnl": round(gross, 2),
+                        "costs": round(costs, 2),
+                        "r_multiple": r_multiple,
+                        "initial_stoploss": init_stop,
+                        "context": position.get("context"),
+                    }
+                )
                 capital += pnl
 
                 # Partial scale-out: keep remainder and mark scaled_out.
@@ -177,7 +221,10 @@ def run_intraday_strategy_backtest(
                 else:
                     on_closed = getattr(strategy, "on_trade_closed", None)
                     if callable(on_closed):
-                        on_closed(day=day, exit_reason=exit_reason)
+                        try:
+                            on_closed(day=day, exit_reason=exit_reason, r_multiple=r_multiple, ts=ts)
+                        except TypeError:
+                            on_closed(day=day, exit_reason=exit_reason)
                     position = None
         else:
             at_daily_cap = max_trades_per_day > 0 and daily_trade_count.get(day, 0) >= max_trades_per_day
@@ -219,13 +266,31 @@ def run_intraday_strategy_backtest(
                         "lowest_price": round(signal.entry, 2),
                         "scaled_out": False,
                         "breakeven_moved": False,
+                        "context": getattr(signal, "context", None),
+                        "risk_amount": round(abs(signal.entry - signal.stoploss) * qty, 2),
                     }
                     daily_trade_count[day] = daily_trade_count.get(day, 0) + 1
+                elif getattr(strategy, "last_reject_reason", None) is None:
+                    # Sizing failure after a valid signal.
+                    reject = getattr(strategy, "_reject", None)
+                    if callable(reject):
+                        from trading_shared.strategies.intraday_desk import reject_codes as RC
+
+                        reject(RC.SIZING_ZERO, entry=signal.entry, stop=signal.stoploss)
 
         equity_curve.append(round(capital, 2))
 
     return _build_result(
-        initial_capital, capital, equity_curve, trades, strategy_code, entry_meta["label"], ai_entry, ai_exit
+        initial_capital,
+        capital,
+        equity_curve,
+        trades,
+        strategy_code,
+        entry_meta["label"],
+        ai_entry,
+        ai_exit,
+        trade_extras=trade_extras,
+        reject_log=list(getattr(strategy, "reject_log", []) or []),
     )
 
 
@@ -238,6 +303,8 @@ def _build_result(
     strategy_label: str,
     ai_entry: bool = False,
     ai_exit: bool = False,
+    trade_extras: list[dict] | None = None,
+    reject_log: list[dict] | None = None,
 ) -> dict:
     wins = [t for t in trades if t.pnl > 0]
     losses = [t for t in trades if t.pnl <= 0]
@@ -254,23 +321,104 @@ def _build_result(
             max_dd = max(max_dd, (peak - value) / peak * 100)
 
     total_pnl = round(capital - initial_capital, 2)
+    trade_dicts = [t.to_dict() for t in trades]
+    extras = trade_extras or []
+    r_vals: list[float] = []
+    gross_sum = 0.0
+    cost_sum = 0.0
+    for i, td in enumerate(trade_dicts):
+        if i < len(extras):
+            td.update({k: v for k, v in extras[i].items() if k != "context" or v is not None})
+            r_vals.append(float(extras[i].get("r_multiple") or 0))
+            gross_sum += float(extras[i].get("gross_pnl") or 0)
+            cost_sum += float(extras[i].get("costs") or 0)
+
+    # Consecutive W/L
+    max_cw = max_cl = cw = cl = 0
+    for t in trades:
+        if t.pnl > 0:
+            cw += 1
+            cl = 0
+            max_cw = max(max_cw, cw)
+        else:
+            cl += 1
+            cw = 0
+            max_cl = max(max_cl, cl)
+
+    long_n = sum(1 for t in trades if t.side == "BUY")
+    short_n = sum(1 for t in trades if t.side == "SELL")
+    largest_win = max((t.pnl for t in wins), default=0.0)
+    largest_loss = min((t.pnl for t in losses), default=0.0)
+
+    # Trades per month (approx from entry timestamps)
+    months: set[str] = set()
+    for t in trades:
+        try:
+            ts = pd.to_datetime(t.entry_ts, errors="coerce")
+            if ts is not None and not pd.isna(ts):
+                months.add(f"{ts.year}-{ts.month:02d}")
+        except Exception:
+            pass
+    trades_per_month = round(len(trades) / max(len(months), 1), 2) if trades else 0.0
+
+    import statistics
+
+    avg_r = round(sum(r_vals) / len(r_vals), 4) if r_vals else 0.0
+    median_r = round(statistics.median(r_vals), 4) if r_vals else 0.0
+
+    # Simple CAGR if we have equity span
+    cagr = None
+    if len(equity_curve) > 1 and initial_capital > 0 and capital > 0:
+        # Approximate trading days from bar count / ~75 bars/day
+        approx_days = max(len(equity_curve) / 75.0, 1.0)
+        years = approx_days / 252.0
+        if years > 0:
+            cagr = round(((capital / initial_capital) ** (1 / years) - 1) * 100, 2)
+
     return {
         "initial_capital": initial_capital,
         "final_capital": round(capital, 2),
         "equity_curve": equity_curve,
-        "trades": [t.to_dict() for t in trades],
+        "trades": trade_dicts,
         "total_trades": len(trades),
+        "winning_trades": len(wins),
+        "losing_trades": len(losses),
         "win_rate": round(len(wins) / len(trades) * 100, 2) if trades else 0.0,
         "max_drawdown": round(max_dd, 2),
         "profit_factor": profit_factor,
         "total_pnl": total_pnl,
+        "gross_pnl": round(gross_sum, 2),
+        "total_costs": round(cost_sum, 2),
         "avg_trade_pnl": round(total_pnl / len(trades), 2) if trades else 0.0,
+        "avg_winner": round(sum(t.pnl for t in wins) / len(wins), 2) if wins else 0.0,
+        "avg_loser": round(sum(t.pnl for t in losses) / len(losses), 2) if losses else 0.0,
+        "expectancy": round(total_pnl / len(trades), 2) if trades else 0.0,
+        "avg_r": avg_r,
+        "median_r": median_r,
+        "largest_winner": round(largest_win, 2),
+        "largest_loser": round(largest_loss, 2),
+        "max_consec_wins": max_cw,
+        "max_consec_losses": max_cl,
+        "long_trades": long_n,
+        "short_trades": short_n,
+        "trades_per_month": trades_per_month,
+        "cagr_pct": cagr,
         "strategy_code": strategy_code,
         "strategy_label": strategy_label,
         "cost_model": COST_MODEL_LABEL,
         "ai_entry": ai_entry,
         "ai_exit": ai_exit,
+        "reject_log_sample": (reject_log or [])[-50:],
+        "reject_counts": _count_rejects(reject_log or []),
     }
+
+
+def _count_rejects(reject_log: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in reject_log:
+        reason = str(row.get("reason") or "unknown")
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
 
 
 def _merge_equity_curve(initial_capital: float, trade_lists: list[list[dict]]) -> list[float]:
@@ -393,9 +541,10 @@ def run_intraday_universe_backtest(
     total_pnl = round(sum(row["total_pnl"] for row in stock_results), 2)
     final_capital = round(initial_capital + total_pnl, 2)
     total_trades = sum(row["total_trades"] for row in stock_results)
-    wins = len([t for t in all_trades if t["pnl"] > 0])
-    gross_profit = sum(t["pnl"] for t in all_trades if t["pnl"] > 0)
-    gross_loss = abs(sum(t["pnl"] for t in all_trades if t["pnl"] <= 0))
+    wins = [t for t in all_trades if t["pnl"] > 0]
+    losses = [t for t in all_trades if t["pnl"] <= 0]
+    gross_profit = sum(t["pnl"] for t in wins)
+    gross_loss = abs(sum(t["pnl"] for t in losses))
     profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else round(gross_profit, 2)
     equity_curve = _merge_equity_curve(initial_capital, [all_trades])
 
@@ -419,14 +568,45 @@ def run_intraday_universe_backtest(
         ai_entry,
         ai_exit,
     )
+    gross_pnl = round(sum(float(t.get("gross_pnl") or t.get("pnl") or 0) for t in all_trades), 2)
+    total_costs = round(sum(float(t.get("costs") or 0) for t in all_trades), 2)
+    r_vals = [float(t["r_multiple"]) for t in all_trades if t.get("r_multiple") is not None]
+    import statistics
+
+    max_cw = max_cl = cw = cl = 0
+    for t in all_trades:
+        if float(t.get("pnl") or 0) > 0:
+            cw += 1
+            cl = 0
+            max_cw = max(max_cw, cw)
+        else:
+            cl += 1
+            cw = 0
+            max_cl = max(max_cl, cl)
+
     base.update(
         {
             "trades": all_trades,
             "total_trades": total_trades,
-            "win_rate": round(wins / total_trades * 100, 2) if total_trades else 0.0,
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": round(len(wins) / total_trades * 100, 2) if total_trades else 0.0,
             "profit_factor": profit_factor,
             "total_pnl": total_pnl,
+            "gross_pnl": gross_pnl,
+            "total_costs": total_costs,
             "avg_trade_pnl": round(total_pnl / total_trades, 2) if total_trades else 0.0,
+            "avg_winner": round(sum(t["pnl"] for t in wins) / len(wins), 2) if wins else 0.0,
+            "avg_loser": round(sum(t["pnl"] for t in losses) / len(losses), 2) if losses else 0.0,
+            "expectancy": round(total_pnl / total_trades, 2) if total_trades else 0.0,
+            "avg_r": round(sum(r_vals) / len(r_vals), 4) if r_vals else 0.0,
+            "median_r": round(statistics.median(r_vals), 4) if r_vals else 0.0,
+            "largest_winner": round(max((t["pnl"] for t in wins), default=0.0), 2),
+            "largest_loser": round(min((t["pnl"] for t in losses), default=0.0), 2),
+            "max_consec_wins": max_cw,
+            "max_consec_losses": max_cl,
+            "long_trades": sum(1 for t in all_trades if t.get("side") == "BUY"),
+            "short_trades": sum(1 for t in all_trades if t.get("side") == "SELL"),
             "max_drawdown": round(max_dd, 2),
             "picked_stocks": stock_results,
             "universe_screened": len(symbol_frames),

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import pandas as pd
 
+from trading_shared.strategies.swing_desk.exits import layered_exit_check, update_trailing_layers
+from trading_shared.strategies.swing_desk.sizing import atr_stop
 from trading_shared.strategies.swing_desk.strategies.base import SwingSignal, SwingStrategy
 
 VOL_MULT = 1.25
 BREAKOUT_BUFFER_PCT = 0.1
 CHANDELIER_MULT = 2.5
+ATR_STOP_MULT = 2.0
 
 
 class BreakoutAtrStrategy(SwingStrategy):
@@ -42,9 +45,17 @@ class BreakoutAtrStrategy(SwingStrategy):
         if ema20 < ema50:
             return None
 
+        # Avoid chasing: close should not be more than ~1.5 ATR above breakout level
+        if (close - prior_high) > 1.5 * atr_val:
+            return None
+
+        stop = atr_stop(close, atr_val, mult=ATR_STOP_MULT, floor_stop=prior_high - atr_val)
+        if stop >= close:
+            return None
+
         return SwingSignal(
             entry=close,
-            stoploss=round(close - 2 * atr_val, 2),
+            stoploss=stop,
             strategy_id=self.id,
             strategy_code=self.code,
             max_hold_days=self.max_hold_days,
@@ -54,16 +65,11 @@ class BreakoutAtrStrategy(SwingStrategy):
 
     def try_exit(self, position: dict, df: pd.DataFrame, idx: int) -> tuple[float, str] | None:
         row = df.iloc[idx]
-        self.update_position(position, row)
-        close = float(row["close"])
-        entry = float(position["entry_price"])
-        risk = entry - float(position["stoploss"])
-        target = entry + 2.5 * risk if risk > 0 else entry * 1.1
-
-        if self._hold_days_exceeded(position, idx):
-            return close, "max_hold"
-        if close >= target:
-            return close, "target"
-        if self._stop_hit(position, row):
-            return float(position["stoploss"]), "chandelier_stop"
+        update_trailing_layers(position, row)
+        hit = layered_exit_check(position, df, idx, target_r=2.5)
+        if hit:
+            reason = hit[1]
+            if reason == "hard_stop":
+                return hit[0], "chandelier_stop"
+            return hit
         return None

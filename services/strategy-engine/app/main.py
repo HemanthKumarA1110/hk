@@ -105,7 +105,20 @@ def update_scalping_desk_config(
     key = _validate_desk_instrument(instrument)
     service = ScalpingDeskService(db, current_user.id, key)
     config = {**service.get_config(), **payload}
-    return service.save_config(config)
+    saved = service.save_config(config)
+    # When auto-sync is on, pull Angel One available cash into config.capital immediately
+    # so the Fallback / Session capital field updates without waiting for the next poll.
+    if saved.get("auto_capital_from_broker", True) and key in ("nifty50", "banknifty"):
+        try:
+            return asyncio.run(service.refresh_session_capital())
+        except Exception:
+            logger.exception(
+                "Session capital refresh failed after config save user_id=%s instrument=%s",
+                current_user.id,
+                key,
+            )
+            return saved
+    return saved
 
 
 @router.post("/scalping/desk/{instrument}/auto-trading")

@@ -43,6 +43,15 @@ export default function ScalpingDeskPage({ instrument }) {
   const [closingOrderId, setClosingOrderId] = useState('')
 
   useEffect(() => {
+    const onBrokerChanged = () => {
+      lastWsRefresh.current = 0
+      refresh()
+    }
+    window.addEventListener('broker-changed', onBrokerChanged)
+    return () => window.removeEventListener('broker-changed', onBrokerChanged)
+  }, [refresh])
+
+  useEffect(() => {
     if (desk?.config) setConfig(desk.config)
   }, [desk?.config])
 
@@ -64,7 +73,11 @@ export default function ScalpingDeskPage({ instrument }) {
     async (next) => {
       setConfig(next)
       try {
-        await saveScalpingDeskConfig(instrument, next)
+        const saved = await saveScalpingDeskConfig(instrument, next)
+        // Config save refreshes session capital from broker when auto-sync is on.
+        if (saved && typeof saved === 'object') {
+          setConfig(saved)
+        }
         showToast('Configuration saved')
         refresh()
       } catch {
@@ -144,24 +157,24 @@ export default function ScalpingDeskPage({ instrument }) {
   const optionLtp = atmCe?.ltp || atmPe?.ltp || 0
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full overflow-x-hidden">
       {toast && (
-        <div className="fixed top-4 right-4 z-50 rounded-lg bg-slate-800 border border-slate-600 px-4 py-2 text-sm shadow-lg">
+        <div className="fixed top-16 right-4 left-4 z-50 rounded-lg bg-slate-800 border border-slate-600 px-4 py-2 text-sm shadow-lg md:left-auto md:top-4 md:max-w-sm">
           {toast}
         </div>
       )}
 
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+      <header className="flex flex-wrap items-start justify-between gap-4 min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="text-amber-400 text-xs uppercase tracking-widest">Scalping Desk</p>
-          <h2 className="text-3xl font-bold mt-1">{meta.label}</h2>
-          <p className="text-slate-400 mt-1">
-            3 Nifty / 5 Bank Nifty strategies · buy CE/PE only · live Angel One auto-trading
+          <h2 className="text-2xl sm:text-3xl font-bold mt-1 break-words">{meta.label}</h2>
+          <p className="text-slate-400 mt-1 text-sm sm:text-base break-words">
+            3 Nifty / 5 Bank Nifty strategies · buy CE/PE only · live broker auto-trading
           </p>
-          <p className="text-xs mt-2 text-slate-500">
-            Desk orders are live MARKET/MIS via Angel One · turn on AI Auto Trading for entries
+          <p className="text-xs mt-2 text-slate-500 break-words">
+            Desk orders are live MARKET/MIS via broker · turn on AI Auto Trading for entries
           </p>
-          <p className="text-xs text-slate-500 mt-2">
+          <p className="text-xs text-slate-500 mt-2 break-words">
             Spot ₹{Number(desk?.spot || 0).toLocaleString('en-IN')} ({desk?.spot_change_pct ?? 0}%)
             · {desk?.strategy_label || 'AI Adaptive Scalp'} v{desk?.strategy_version || 4}
             {desk?.strategy_selection?.regime && ` · ${desk.strategy_selection.regime}`}
@@ -171,7 +184,7 @@ export default function ScalpingDeskPage({ instrument }) {
           type="button"
           onClick={evaluate}
           disabled={loading}
-          className="rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold px-5 py-2.5 disabled:opacity-50"
+          className="w-full sm:w-auto shrink-0 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold px-5 py-2.5 min-h-[44px] disabled:opacity-50"
         >
           {loading ? 'Evaluating…' : 'Run Strategy'}
         </button>
@@ -179,18 +192,25 @@ export default function ScalpingDeskPage({ instrument }) {
 
       {error && <p className="text-rose-400 text-sm">{error}</p>}
 
+      <AIAutoToggle
+        enabled={Boolean(cfg.auto_trading_enabled)}
+        onToggle={handleAutoToggle}
+      />
+
       <StreamStatusPanel deskStatus={desk?.stream_status} onStreamStarted={refresh} />
 
       <DailyPnLBar summary={desk?.daily_summary} guards={desk?.guards} dailyStop={desk?.daily_stop} />
       <SMCDashboardBar stats={desk?.smc_dashboard} />
 
-      <div className="grid gap-6 xl:grid-cols-[1fr_320px]">
-        <div className="space-y-6">
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px] min-w-0">
+        <div className="space-y-6 min-w-0 max-w-full">
           <LiveChart candles={desk?.candles || []} timeframe={cfg.timeframe || '1m'} />
 
-          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <h3 className="font-semibold mb-3">Option Strikes · Spot {Number(desk?.spot || 0).toFixed(0)}</h3>
-            <div className="grid md:grid-cols-3 gap-3 text-sm">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4 min-w-0 max-w-full overflow-hidden">
+            <h3 className="font-semibold mb-3 break-words">
+              Option Strikes · Spot {Number(desk?.spot || 0).toFixed(0)}
+            </h3>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 sm:gap-3 text-sm min-w-0">
               <StrikeBox title="ATM CE" data={atmCe} />
               <StrikeBox title="ATM PE" data={atmPe} />
               <StrikeBox title="ITM CE" data={strikes.itm_ce} />
@@ -200,9 +220,9 @@ export default function ScalpingDeskPage({ instrument }) {
             </div>
           </section>
 
-          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4 min-w-0 max-w-full overflow-hidden">
             <h3 className="font-semibold mb-3">Live Signals</h3>
-            <div className="space-y-2 max-h-80 overflow-auto">
+            <div className="space-y-2 max-h-80 overflow-y-auto overflow-x-hidden min-w-0">
               {(desk?.signals || []).length === 0 && !ai.latest && (
                 <p className="text-sm text-slate-500">No signals — waiting for setup confirmation…</p>
               )}
@@ -213,9 +233,9 @@ export default function ScalpingDeskPage({ instrument }) {
             </div>
           </section>
 
-          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4 min-w-0 max-w-full overflow-hidden">
             <h3 className="font-semibold mb-3">Active Trades</h3>
-            <div className="space-y-2">
+            <div className="space-y-2 min-w-0">
               {(desk?.active_trades || []).length === 0 && (
                 <p className="text-sm text-slate-500">No open positions</p>
               )}
@@ -230,40 +250,38 @@ export default function ScalpingDeskPage({ instrument }) {
             </div>
           </section>
 
-          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 overflow-x-auto">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4 min-w-0 max-w-full">
             <h3 className="font-semibold mb-3">Today&apos;s History</h3>
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-slate-500 border-b border-slate-800">
-                  <th className="py-2 text-left">Type</th>
-                  <th className="py-2">Entry</th>
-                  <th className="py-2">Exit</th>
-                  <th className="py-2">P&L</th>
-                  <th className="py-2">AI</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(desk?.trade_history || []).map((t, i) => (
-                  <tr key={i} className="border-b border-slate-800/60">
-                    <td className="py-2">{t.signal_type}</td>
-                    <td className="py-2 text-center font-mono">₹{t.entry}</td>
-                    <td className="py-2 text-center font-mono">₹{t.exit ?? '—'}</td>
-                    <td className={`py-2 text-center font-mono ${(t.pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      ₹{t.pnl ?? '—'}
-                    </td>
-                    <td className="py-2 text-center">{t.ai?.confidence ?? '—'}%</td>
+            <div className="overflow-x-auto -mx-1 px-1 overscroll-x-contain">
+              <table className="w-full text-sm min-w-[360px]">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-800">
+                    <th className="py-2 text-left pr-2">Type</th>
+                    <th className="py-2 px-1">Entry</th>
+                    <th className="py-2 px-1">Exit</th>
+                    <th className="py-2 px-1">P&L</th>
+                    <th className="py-2 pl-1">AI</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {(desk?.trade_history || []).map((t, i) => (
+                    <tr key={i} className="border-b border-slate-800/60">
+                      <td className="py-2 pr-2 whitespace-nowrap">{t.signal_type}</td>
+                      <td className="py-2 px-1 text-center font-mono whitespace-nowrap">₹{t.entry}</td>
+                      <td className="py-2 px-1 text-center font-mono whitespace-nowrap">₹{t.exit ?? '—'}</td>
+                      <td className={`py-2 px-1 text-center font-mono whitespace-nowrap ${(t.pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        ₹{t.pnl ?? '—'}
+                      </td>
+                      <td className="py-2 pl-1 text-center whitespace-nowrap">{t.ai?.confidence ?? '—'}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </section>
         </div>
 
-        <div className="space-y-4">
-          <AIAutoToggle
-            enabled={Boolean(cfg.auto_trading_enabled)}
-            onToggle={handleAutoToggle}
-          />
+        <div className="space-y-4 min-w-0 max-w-full">
           <StrategySelectorPanel
             selection={desk?.strategy_selection}
             availableStrategies={scalpingStrategies}
@@ -313,13 +331,30 @@ export default function ScalpingDeskPage({ instrument }) {
 }
 
 function StrikeBox({ title, data }) {
-  if (!data) return <div className="rounded-lg border border-slate-800 p-3 text-slate-500">{title}: —</div>
+  if (!data) {
+    return (
+      <div className="rounded-lg border border-slate-800 p-2.5 sm:p-3 text-slate-500 min-w-0 overflow-hidden">
+        {title}: —
+      </div>
+    )
+  }
+  const ltp = Number(data.ltp || 0)
   return (
-    <div className="rounded-lg border border-slate-800 p-3">
-      <p className="text-xs text-slate-500">{title} · {data.strike}</p>
-      <p className="font-mono font-semibold">₹{Number(data.ltp).toFixed(2)}</p>
-      <p className={`text-xs ${data.change_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-        {data.change_pct}% · Vol {data.volume ?? 0} · OI {data.oi ?? 0}
+    <div className="rounded-lg border border-slate-800 p-2.5 sm:p-3 min-w-0 overflow-hidden">
+      <p className="text-xs text-slate-500 truncate">
+        {title} · {data.strike}
+      </p>
+      <p className="font-mono font-semibold">
+        {ltp > 0 ? `₹${ltp.toFixed(2)}` : '…'}
+      </p>
+      <p
+        className={`text-[11px] sm:text-xs leading-snug break-words ${
+          (data.change_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+        }`}
+      >
+        {ltp > 0
+          ? `${data.change_pct}% · Vol ${data.volume ?? 0} · OI ${data.oi ?? 0}`
+          : 'waiting for FO quote'}
       </p>
     </div>
   )

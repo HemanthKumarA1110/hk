@@ -117,3 +117,26 @@ See [infra/aws/README.md](../infra/aws/README.md). Quick start:
 ```
 
 Deploy region defaults to **eu-north-1** (your AWS CLI default) with a static Elastic IP for SmartAPI allowlisting. Use `-Region ap-south-1` for Mumbai if you want lower Angel One latency.
+
+Independent second copy (own EC2, EIP, SSM secrets, Docker volumes):
+
+```powershell
+.\scripts\aws-deploy.ps1 -StackName trading-bot-b
+```
+
+Push the same code change to both stacks:
+
+```powershell
+.\scripts\aws-deploy-both.ps1
+```
+
+## 9. Vultr (VPS Compose)
+
+See [infra/vultr/README.md](../infra/vultr/README.md). Same Compose stack on a Vultr Cloud Compute instance (no CloudFormation). Requires a Vultr API token and SSH key; secrets stay in `.env` (scp'd, never committed).
+
+```powershell
+$env:VULTR_API_KEY = "<token>"
+.\scripts\vultr-deploy.ps1
+```
+
+Defaults: region **blr** (Bangalore), plan **vc2-4c-8gb** (~$40/mo). Register the printed public IP in Angel One SmartAPI. Does not destroy the AWS deployment.

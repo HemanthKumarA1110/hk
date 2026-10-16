@@ -4,6 +4,10 @@
 # Optional:
 #   .\scripts\aws-deploy.ps1 -InstanceType t3.2xlarge -StackName trading-bot-prod
 #   .\scripts\aws-deploy.ps1 -Region ap-south-1
+# Dual apps (independent stacks / EIP / SSM dotenv / Docker volumes):
+#   .\scripts\aws-deploy.ps1 -StackName trading-bot
+#   .\scripts\aws-deploy.ps1 -StackName trading-bot-b
+#   .\scripts\aws-deploy-both.ps1
 
 param(
   [string]$Region = "eu-north-1",
@@ -166,6 +170,31 @@ for ($i = 0; $i -lt 36; $i++) {
 }
 if (-not $ready) {
   throw "Instance did not come online in SSM. Check IAM instance profile / VPC endpoints / amazon-ssm-agent."
+}
+
+# Fresh instances still run UserData (dnf + docker install). Wait until docker is usable.
+Write-Host "Waiting for Docker on host (UserData)..."
+$dockerReady = $false
+for ($i = 0; $i -lt 60; $i++) {
+  $probeId = aws ssm send-command `
+    --region $Region `
+    --instance-ids $InstanceId `
+    --document-name "AWS-RunShellScript" `
+    --comment "Probe docker ready" `
+    --parameters "commands=[`"command -v docker >/dev/null && docker info >/dev/null 2>&1 && test -f /opt/trading-bot/HOST_READY && echo READY || echo WAIT`"]" `
+    --query "Command.CommandId" `
+    --output text
+  Start-Sleep -Seconds 8
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $probeOut = aws ssm get-command-invocation --region $Region --command-id $probeId --instance-id $InstanceId --query StandardOutputContent --output text 2>$null
+  $ErrorActionPreference = $prevEap
+  if ("$probeOut" -match "READY") { $dockerReady = $true; break }
+  Write-Host "Docker not ready yet ($i)..."
+  Start-Sleep -Seconds 12
+}
+if (-not $dockerReady) {
+  throw "Docker did not become ready on $InstanceId. Check UserData / cloud-init logs via SSM."
 }
 
 $commands = @(

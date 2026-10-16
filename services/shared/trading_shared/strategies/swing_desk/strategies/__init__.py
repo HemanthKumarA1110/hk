@@ -7,11 +7,13 @@ from trading_shared.strategies.swing_desk.strategies.base import SwingStrategy
 from trading_shared.strategies.swing_desk.strategies.breakout_atr import BreakoutAtrStrategy
 from trading_shared.strategies.swing_desk.strategies.ema_trend import EmaTrendStrategy
 from trading_shared.strategies.swing_desk.strategies.rsi_mean_reversion import RsiMeanReversionStrategy
+from trading_shared.strategies.swing_desk.strategies.trend_pullback import TrendPullbackStrategy
 
 STRATEGY_INSTANCES: dict[str, SwingStrategy] = {
     "ema_trend": EmaTrendStrategy(),
     "rsi_mean_reversion": RsiMeanReversionStrategy(),
     "breakout_atr": BreakoutAtrStrategy(),
+    "trend_pullback": TrendPullbackStrategy(),
 }
 
 

@@ -1,2 +1,5 @@
 celery==5.3.6
 redis==5.0.1
+PyJWT>=2.6.0,<3
+six>=1.16.0
+websocket-client>=1.7.0

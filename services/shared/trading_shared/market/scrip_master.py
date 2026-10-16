@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 REDIS_SCRIP_KEY = "market:scrip_master"
 REDIS_SCRIP_UPDATED_KEY = "market:scrip_master:updated_at"
+REDIS_SCRIP_SOURCE_KEY = "market:scrip_master:source"
+REDIS_STREAM_BROKER_KEY = "market:stream:broker"
+REDIS_STREAM_RESTART_KEY = "market:stream:restart_required"
 
 
 def index_strike_step(underlying: str) -> int:
@@ -102,6 +105,22 @@ class ScripMasterService:
     def ensure_loaded(self) -> bool:
         return self._load_from_redis()
 
+    def source(self) -> str:
+        if self.redis:
+            raw = self.redis.get(REDIS_SCRIP_SOURCE_KEY)
+            if raw:
+                return str(raw)
+        return "angel_one"
+
+    def _persist_records(self, records: list[dict[str, Any]], source: str) -> pd.DataFrame:
+        self._df = pd.DataFrame(records)
+        if self.redis:
+            self.redis.setex(REDIS_SCRIP_KEY, 86400, json.dumps(records))
+            self.redis.set(REDIS_SCRIP_UPDATED_KEY, datetime.now(timezone.utc).isoformat())
+            self.redis.set(REDIS_SCRIP_SOURCE_KEY, source)
+        logger.info("Scrip master refreshed source=%s instruments=%s", source, len(records))
+        return self._df
+
     async def refresh(self, force: bool = False) -> pd.DataFrame:
         if not force and self._load_from_redis():
             return self._df
@@ -111,12 +130,24 @@ class ScripMasterService:
             response.raise_for_status()
             records = response.json()
 
-        self._df = pd.DataFrame(records)
-        if self.redis:
-            self.redis.setex(REDIS_SCRIP_KEY, 86400, json.dumps(records))
-            self.redis.set(REDIS_SCRIP_UPDATED_KEY, datetime.now(timezone.utc).isoformat())
-        logger.info("Scrip master refreshed with %s instruments", len(records))
-        return self._df
+        return self._persist_records(records, "angel_one")
+
+    async def refresh_kotak(
+        self,
+        *,
+        file_paths: dict[str, str] | None = None,
+        force: bool = False,
+    ) -> pd.DataFrame:
+        """Load Kotak Neo CSV scrip master (normalized to Angel schema)."""
+        if not force and self._load_from_redis() and self.source() == "kotak_neo":
+            return self._df
+
+        from trading_shared.broker.kotak_neo.scrip_master import download_kotak_scrip_records
+
+        records = await download_kotak_scrip_records(file_paths)
+        if not records:
+            raise RuntimeError("Kotak scrip master returned no instruments")
+        return self._persist_records(records, "kotak_neo")
 
     def dataframe(self) -> pd.DataFrame:
         if self._df is None and not self._load_from_redis():
@@ -168,6 +199,7 @@ class ScripMasterService:
 
     def index_token(self, index_name: str) -> Instrument | None:
         from trading_shared.broker.angel_one.constants import INDEX_TOKENS
+        from trading_shared.broker.kotak_neo.scrip_master import KOTAK_INDEX_META
 
         mapping = {
             "NIFTY": ("NSE", "Nifty 50"),
@@ -184,6 +216,21 @@ class ScripMasterService:
                 return Instrument.from_row(match.iloc[0].to_dict())
         except RuntimeError:
             logger.warning("Scrip master unavailable for %s; using static index token fallback", index_name)
+
+        if self.source() == "kotak_neo":
+            meta = KOTAK_INDEX_META.get(index_name)
+            if not meta:
+                return None
+            return Instrument(
+                token=str(meta["token"]),
+                symbol=str(meta["symbol"]),
+                name=str(meta["name"]),
+                exchange="NSE",
+                instrument_type="AMXIDX",
+                expiry="",
+                strike=0.0,
+                lot_size=1,
+            )
 
         fallback = INDEX_TOKENS.get(index_name)
         if not fallback:

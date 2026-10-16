@@ -1,0 +1,99 @@
+# Vultr host overrides — use with:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.vultr.yml up -d --build
+#
+# PUBLIC_HOST must be the Vultr public IPv4 (no scheme).
+# DATABASE_URL / POSTGRES_PASSWORD must be set in .env (remote-up.sh generates them).
+
+x-vultr-env: &vultr-env
+  ENV: production
+  ALLOW_PUBLIC_REGISTRATION: "false"
+  EXPOSE_SERVICE_REGISTRY: "false"
+  ENABLE_OPENAPI_DOCS: "false"
+  CORS_ORIGINS: ${CORS_ORIGINS}
+  ANGEL_CLIENT_PUBLIC_IP: ${PUBLIC_HOST}
+  DATABASE_URL: ${DATABASE_URL}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  JWT_SECRET: ${JWT_SECRET}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+
+services:
+  postgres:
+    environment:
+      POSTGRES_USER: trader
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: trading
+
+  auth-service:
+    environment:
+      <<: *vultr-env
+
+  market-data-service:
+    environment:
+      <<: *vultr-env
+
+  strategy-engine:
+    environment:
+      <<: *vultr-env
+
+  ai-decision-engine:
+    environment:
+      <<: *vultr-env
+
+  risk-manager:
+    environment:
+      <<: *vultr-env
+
+  order-execution-engine:
+    environment:
+      <<: *vultr-env
+
+  backtesting-engine:
+    environment:
+      <<: *vultr-env
+
+  portfolio-manager:
+    environment:
+      <<: *vultr-env
+
+  alert-engine:
+    environment:
+      <<: *vultr-env
+
+  analytics-engine:
+    environment:
+      <<: *vultr-env
+
+  trade-journal-engine:
+    environment:
+      <<: *vultr-env
+
+  admin-dashboard:
+    environment:
+      <<: *vultr-env
+
+  api-gateway:
+    environment:
+      <<: *vultr-env
+
+  celery-worker:
+    environment:
+      <<: *vultr-env
+
+  celery-beat:
+    environment:
+      <<: *vultr-env
+
+  scalping-stream-worker:
+    environment:
+      <<: *vultr-env
+      SCALPING_STREAM_INTERVAL_SEC: "0.15"
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  frontend:
+    environment:
+      <<: *vultr-env
+    ports:
+      - "80:80"

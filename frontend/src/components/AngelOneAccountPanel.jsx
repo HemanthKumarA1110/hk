@@ -50,7 +50,7 @@ export default function AngelOneAccountPanel() {
       }
     } catch (err) {
       const detail = err.response?.data?.detail
-      setError(typeof detail === 'string' ? detail : 'Unable to load Angel One account data')
+      setError(typeof detail === 'string' ? detail : 'Unable to load broker account data')
       setSnapshot(null)
     } finally {
       setLoading(false)
@@ -62,7 +62,7 @@ export default function AngelOneAccountPanel() {
     const remainingQty = Math.max(0, Number(row.qty || 0) - Number(row.filled_qty || 0))
     const qtyLabel = remainingQty > 0 ? remainingQty : row.qty
     const confirmed = window.confirm(
-      `Cancel ${row.side} ${qtyLabel} x ${row.symbol} (${row.order_type || 'ORDER'}) on Angel One?`
+      `Cancel ${row.side} ${qtyLabel} x ${row.symbol} (${row.order_type || 'ORDER'}) at broker?`
     )
     if (!confirmed) return
 
@@ -98,7 +98,7 @@ export default function AngelOneAccountPanel() {
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 mb-6">
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div>
-          <p className="text-xs uppercase tracking-widest text-slate-500">Angel One Account</p>
+          <p className="text-xs uppercase tracking-widest text-slate-500">Broker account</p>
           <h3 className="font-semibold text-lg">Orders, Positions & History</h3>
           {snapshot?.fetched_at && (
             <p className="text-xs text-slate-500 mt-1">
@@ -164,7 +164,7 @@ export default function AngelOneAccountPanel() {
             </thead>
             <tbody>
               {orders.length === 0 && (
-                <EmptyRow message={loading ? 'Loading orders…' : 'No orders in Angel One order book.'} />
+                <EmptyRow message={loading ? 'Loading orders…' : 'No orders in broker order book.'} />
               )}
               {orders.map((row) => (
                 <tr key={`${row.order_id}-${row.symbol}-${row.updated_at}`} className="border-b border-slate-800/80">
@@ -211,7 +211,7 @@ export default function AngelOneAccountPanel() {
             </thead>
             <tbody>
               {positions.length === 0 && (
-                <EmptyRow message={loading ? 'Loading positions…' : 'No open day positions in Angel One.'} />
+                <EmptyRow message={loading ? 'Loading positions…' : 'No open day positions at broker.'} />
               )}
               {positions.map((row) => (
                 <tr key={`${row.symbol}-${row.product}`} className="border-b border-slate-800/80">
@@ -243,7 +243,7 @@ export default function AngelOneAccountPanel() {
             </thead>
             <tbody>
               {holdings.length === 0 && (
-                <EmptyRow message={loading ? 'Loading holdings…' : 'No delivery holdings in Angel One.'} />
+                <EmptyRow message={loading ? 'Loading holdings…' : 'No delivery holdings at broker.'} />
               )}
               {holdings.map((row) => (
                 <tr key={`${row.symbol}-holding`} className="border-b border-slate-800/80">
@@ -276,7 +276,7 @@ export default function AngelOneAccountPanel() {
             </thead>
             <tbody>
               {trades.length === 0 && (
-                <EmptyRow message={loading ? 'Loading trade history…' : 'No executed trades in Angel One trade book.'} />
+                <EmptyRow message={loading ? 'Loading trade history…' : 'No executed trades in broker trade book.'} />
               )}
               {trades.map((row) => (
                 <tr key={`${row.trade_id}-${row.timestamp}`} className="border-b border-slate-800/80">

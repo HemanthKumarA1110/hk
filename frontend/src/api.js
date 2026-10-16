@@ -83,7 +83,26 @@ export const connectUserBroker = (userId) =>
 export const saveBrokerCredentials = (payload) =>
   api.post('/broker/credentials', payload).then((res) => res.data)
 
-export const connectBroker = () => api.post('/broker/connect').then((res) => res.data)
+export const selectBroker = (broker) =>
+  api.post('/broker/select', { broker }).then((res) => {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('broker-changed', {
+          detail: { broker: res.data?.active_broker || res.data?.broker || broker },
+        })
+      )
+    } catch {
+      /* ignore non-browser */
+    }
+    return res.data
+  })
+
+export const fetchBrokerCatalog = () => api.get('/broker/catalog').then((res) => res.data)
+
+export const connectBroker = (broker) =>
+  api
+    .post('/broker/connect', null, broker ? { params: { broker } } : undefined)
+    .then((res) => res.data)
 
 export const fetchBrokerStatus = () => api.get('/broker/status').then((res) => res.data)
 

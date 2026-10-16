@@ -1,4 +1,4 @@
-"""Swing scan using Angel One daily historical candles for Nifty 50."""
+"""Swing scan using daily historical candles for Nifty 50 (active broker / DB cache)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import redis
 from sqlalchemy.orm import Session
 
 from trading_shared.backtest.data_loader import BacktestDataLoader
-from trading_shared.broker.angel_one.exceptions import AngelOneAuthError
+from trading_shared.broker.gateway import BrokerAuthError
 from trading_shared.config import get_settings
 from trading_shared.market.redis_bus import MarketRedisBus
 from trading_shared.market.scrip_master import ScripMasterService
@@ -26,8 +26,8 @@ REDIS_SWING_PICKS_KEY = "strategy:swing:picks"
 REDIS_SWING_PICKS_TTL = 3600
 
 
-class AngelOneSwingDataProvider(StrategyDataProvider):
-    """Strategy data provider backed by Angel One daily OHLCV."""
+class BrokerSwingDataProvider(StrategyDataProvider):
+    """Strategy data provider backed by active-broker / cached daily OHLCV."""
 
     def __init__(
         self,
@@ -63,9 +63,9 @@ class AngelOneSwingDataProvider(StrategyDataProvider):
 
         if source == "demo" or len(df) < 30:
             if source == "demo":
-                logger.warning("Angel One history unavailable for %s; skipping demo fallback", symbol)
+                logger.warning("Broker history unavailable for %s; skipping demo fallback", symbol)
             else:
-                logger.warning("Insufficient Angel One history for %s (%s bars); skipping", symbol, len(df))
+                logger.warning("Insufficient history for %s (%s bars); skipping", symbol, len(df))
             df = pd.DataFrame(columns=["open", "high", "low", "close", "volume", "symbol"])
             self._frame_cache[cache_key] = df
             return df
@@ -82,14 +82,18 @@ class AngelOneSwingDataProvider(StrategyDataProvider):
         return df
 
 
+# Backward-compatible alias
+AngelOneSwingDataProvider = BrokerSwingDataProvider
+
+
 def run_swing_scan(db: Session, user_id: int, limit: int = 10) -> dict[str, object]:
     settings = get_settings()
     redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
     scrip = ScripMasterService(redis_client)
     if not scrip.ensure_loaded():
-        raise AngelOneAuthError("Scrip master not loaded. Connect broker and retry.")
+        raise BrokerAuthError("Scrip master not loaded. Connect broker and retry.")
 
-    provider = AngelOneSwingDataProvider(
+    provider = BrokerSwingDataProvider(
         MarketRedisBus(settings.REDIS_URL),
         scrip,
         db,
@@ -97,19 +101,21 @@ def run_swing_scan(db: Session, user_id: int, limit: int = 10) -> dict[str, obje
     )
     universe = provider.nifty_universe()
     if not universe:
-        raise AngelOneAuthError("Nifty 50 universe unavailable from scrip master.")
+        raise BrokerAuthError("Nifty 50 universe unavailable from scrip master.")
 
     engine = SwingEngine(provider)
     signals: list[StrategySignalCandidate] = engine.evaluate(limit=limit)
     generated_at = datetime.now(timezone.utc).isoformat()
     signal_dicts = [signal.to_dict() for signal in signals]
 
-    angel_count = sum(1 for source in provider.data_sources.values() if source == "angel_one")
+    live_count = sum(
+        1 for source in provider.data_sources.values() if source not in ("demo", "database", "")
+    )
     payload = {
         "generated_at": generated_at,
-        "source": "angel_one" if angel_count else "mixed",
+        "source": "broker" if live_count else "mixed",
         "universe_size": len(universe),
-        "history_loaded": angel_count,
+        "history_loaded": live_count,
         "signals": signal_dicts,
     }
 
@@ -120,11 +126,11 @@ def run_swing_scan(db: Session, user_id: int, limit: int = 10) -> dict[str, obje
         json.dumps({"generated_at": generated_at, "signals": signal_dicts}),
     )
     logger.info(
-        "Swing scan complete user_id=%s universe=%s picks=%s angel_history=%s",
+        "Swing scan complete user_id=%s universe=%s picks=%s history=%s",
         user_id,
         len(universe),
         len(signal_dicts),
-        angel_count,
+        live_count,
     )
     return payload
 

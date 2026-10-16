@@ -24,6 +24,7 @@ class SwingStrategy(ABC):
     id: str = ""
     code: str = ""
     max_hold_days: int = 60
+    cooldown_bars: int = 0  # bars after exit before re-entry (0 = off)
 
     @abstractmethod
     def try_entry(self, df: pd.DataFrame, idx: int, in_position: bool) -> SwingSignal | None:
@@ -34,22 +35,9 @@ class SwingStrategy(ABC):
         """Return (exit_price, reason) if position should close."""
 
     def update_position(self, position: dict, row: pd.Series) -> None:
-        close = float(row["close"])
-        peak = max(float(position.get("peak_close") or position["entry_price"]), close)
-        position["peak_close"] = peak
+        from trading_shared.strategies.swing_desk.exits import update_trailing_layers
 
-        if position.get("use_chandelier"):
-            atr_val = float(row.get("atr14") or 0)
-            if atr_val > 0:
-                mult = float(position.get("chandelier_atr_mult") or 3.0)
-                trail = peak - mult * atr_val
-                position["stoploss"] = max(float(position["stoploss"]), trail)
-            return
-
-        trail_pct = position.get("trailing_pct")
-        if trail_pct:
-            trail = peak * (1 - float(trail_pct) / 100)
-            position["stoploss"] = max(float(position["stoploss"]), trail)
+        update_trailing_layers(position, row)
 
     def _hold_days_exceeded(self, position: dict, idx: int) -> bool:
         entry_idx = int(position.get("entry_idx", idx))

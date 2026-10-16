@@ -385,6 +385,10 @@ class IntradayDeskService:
                 from trading_shared.strategies.intraday_desk.strategies.vwap_orb_trend import FORCE_EXIT
 
                 force_exit = FORCE_EXIT
+            elif code == "INTRA-ORB-VWAP-ADX":
+                from trading_shared.strategies.intraday_desk.strategies.orb_vwap_adx import FORCE_EXIT
+
+                force_exit = FORCE_EXIT
 
             if guards.get("must_force_exit") or is_force_exit_bar(row["timestamp"], force_exit_time=force_exit):
                 exit_price = float(row["close"])

@@ -4,22 +4,32 @@ from __future__ import annotations
 
 from typing import Any
 
-_CATALOG_VERSION = 4
+_CATALOG_VERSION = 5
 
 STRATEGY_CATALOG: list[dict[str, Any]] = [
     {
         "code": "INTRA-ORB",
         "id": "orb",
         "label": "Opening Range Breakout",
-        "description": "Long-only ORB · OR→09:55 · entry 09:55–10:30 · EMA34 trend filter · 0.15% buffer · body≥60% · 0.20% stop · 3R.",
+        "description": "Long-only ORB · OR→09:55 · entry 09:55–10:30 · EMA34 · 0.15% buffer · body≥60% · FIXED_PERCENT 0.20% stop · 3R · 1 trade/day (tunable).",
         "family": "intraday",
+        "live_default_enabled": True,
     },
     {
         "code": "INTRA-VWAP-ORB",
         "id": "vwap_orb",
         "label": "VWAP ORB Trend Filter",
-        "description": "VWAP + OR (09:15–09:30) · EMA5/13 · vol≥1.35×SMA8 · ATR1.5 stop · BE@1.5ATR · scale@1R then EMA trail · entry 09:30–14:00 · 1 trade/day · chop after 1 stop.",
+        "description": "VWAP + OR (09:15–09:30) · EMA5/13 · vol≥1.35×SMA8 · ATR1.5 stop · BE@1.5ATR · scale@1R then EMA trail · entry 09:30–14:00 · 1 trade/day · chop after 1 stop (tunable).",
         "family": "intraday",
+        "live_default_enabled": True,
+    },
+    {
+        "code": "INTRA-ORB-VWAP-ADX",
+        "id": "orb_vwap_adx",
+        "label": "ORB + VWAP + ADX",
+        "description": "OR 15m · confirmed OR break/retest · VWAP + EMA20/50 · ADX≥20 · RVOL≥1.3 · score≥75 · ATR/structure stop · 2R · partial@1R · disabled live by default.",
+        "family": "intraday",
+        "live_default_enabled": False,
     },
 ]
 
@@ -41,7 +51,11 @@ def strategy_id_for_code(strategy_code: str | None) -> str | None:
 
 
 def default_strategy_settings() -> dict[str, dict[str, bool]]:
-    return {row["code"]: {"enabled": True} for row in STRATEGY_CATALOG}
+    """Per-strategy live toggles. New strategies may opt out via live_default_enabled=False."""
+    return {
+        row["code"]: {"enabled": bool(row.get("live_default_enabled", True))}
+        for row in STRATEGY_CATALOG
+    }
 
 
 def merge_strategy_settings(config: dict | None) -> dict[str, dict[str, bool]]:

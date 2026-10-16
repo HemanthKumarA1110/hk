@@ -57,14 +57,18 @@ class AngelOneWebSocketStream:
                 ws.subscribe("tradingbot", SNAP_QUOTE_MODE, self._subscriptions)
 
         def on_data(_wsapp, data):
+            # SmartAPI sometimes emits non-fatal on_error while the socket still delivers ticks.
+            # Any successful data frame means we are live again.
+            self._connected = True
             try:
                 self.on_tick(data)
             except Exception:
                 logger.exception("Tick callback failed")
 
         def on_error(_wsapp, error):
-            logger.error("Angel One WebSocket error: %s", error)
-            self._connected = False
+            # Do not flip connected=False here — Angel fires transient errors (timeouts,
+            # heartbeats) while the feed continues. on_close handles real disconnects.
+            logger.warning("Angel One WebSocket error (feed may still be live): %s", error)
 
         def on_close(_wsapp):
             logger.warning("Angel One WebSocket closed")

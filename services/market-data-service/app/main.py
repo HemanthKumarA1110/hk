@@ -38,6 +38,7 @@ async def _auto_start_stream() -> None:
     """Reconnect market stream only when the user left it ON (desired=true).
 
     Default is OFF — Live Market Engine is opt-in from the Overview toggle.
+    Also restarts when active broker changes or FO strike window drifts.
     """
     await asyncio.sleep(5)
     manager = StreamManager.get()
@@ -49,15 +50,27 @@ async def _auto_start_stream() -> None:
                     await manager.stop()
                     # stop() clears desired — restore OFF explicitly
                     manager.set_desired(False)
-            elif not manager.status().get("connected"):
-                status = await manager.start()
-                logger.info(
-                    "Market stream reconnect: connected=%s ticks=%s",
-                    status.get("connected"),
-                    status.get("ticks_received"),
+            else:
+                from trading_shared.market.scrip_master import REDIS_STREAM_RESTART_KEY
+
+                peek_restart = manager.redis_raw.get(REDIS_STREAM_RESTART_KEY) in (
+                    "1",
+                    "true",
+                    "yes",
                 )
+                restart = peek_restart or manager.needs_broker_restart()
+                connected = manager.status().get("connected")
+                if restart or not connected:
+                    status = await manager.start()
+                    logger.info(
+                        "Market stream reconnect: connected=%s ticks=%s broker=%s restart=%s",
+                        status.get("connected"),
+                        status.get("ticks_received"),
+                        status.get("broker"),
+                        restart,
+                    )
         except StreamStartError as exc:
             logger.warning("Market stream not started: %s", exc)
         except Exception:
             logger.exception("Failed to manage market stream")
-        await asyncio.sleep(30)
+        await asyncio.sleep(15)

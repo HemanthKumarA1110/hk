@@ -266,7 +266,7 @@ export default function AutoTradingPanel() {
         <h3 className="font-semibold text-lg">Strategy Execution Bots</h3>
         <p className="text-sm text-slate-400 mt-1">
           Enable scalping, intraday, or swing independently. Approved AI signals are placed every minute
-          as live Angel One orders.
+          as live broker orders.
         </p>
       </div>
 

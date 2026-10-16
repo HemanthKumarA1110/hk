@@ -1,0 +1,26 @@
+#cloud-config
+# First-boot setup for trading-bot on Vultr (Ubuntu 22.04/24.04).
+# Installs Docker Engine + Compose plugin and opens HTTP/HTTPS/SSH.
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - apt-transport-https
+  - ca-certificates
+  - curl
+  - gnupg
+  - ufw
+  - jq
+
+runcmd:
+  - curl -fsSL https://get.docker.com | sh
+  - systemctl enable --now docker
+  - ufw allow OpenSSH
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw --force enable
+  - mkdir -p /opt/trading-bot
+  - touch /opt/trading-bot/.cloud-init-done
+
+final_message: "trading-bot Vultr host ready (Docker installed)."

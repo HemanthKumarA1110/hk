@@ -98,7 +98,7 @@ export default function MarketLivePanel({ compact = false }) {
           <p className="text-emerald-400 text-xs uppercase tracking-widest">Market data</p>
           <h2 className="text-xl font-semibold">Live Market Engine</h2>
           <p className="text-xs text-slate-500 mt-1">
-            Optional Angel One tick stream for live quotes and scanners. Off by default.
+            Optional broker tick stream for live quotes and scanners. Off by default.
           </p>
         </div>
         <div className="flex items-center gap-2">

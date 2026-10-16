@@ -1,35 +1,39 @@
 import { useState } from 'react'
 import { connectBroker, fetchBrokerFunds, fetchBrokerStatus } from '../api'
+import { brokerLabel } from '../utils/brokerLabels'
 
 export default function BrokerReconnectPanel({
   onSuccess,
   onChangeCredentials,
   mode = 'reconnect',
   clientCode = null,
+  brokerId = null,
+  brokerName = null,
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  const name = brokerName || brokerLabel(brokerId)
   const isConnect = mode === 'connect'
-  const title = isConnect ? 'Angel One Configured' : 'Session Expired'
+  const title = isConnect ? `${name} configured` : 'Session expired'
   const body = isConnect
-    ? 'Credentials are saved encrypted. Connect to start a live Angel One session — no need to re-enter API key, password, or TOTP.'
-    : 'Angel One credentials are saved, but the live session token is invalid. Reconnect to refresh margin, market data, and order routing.'
+    ? `Credentials are saved encrypted. Connect to start a live ${name} session — no need to re-enter secrets.`
+    : `${name} credentials are saved, but the live session token is invalid. Reconnect to refresh margin, market data, and order routing.`
   const buttonLabel = busy
     ? isConnect
       ? 'Connecting…'
       : 'Reconnecting…'
     : isConnect
-      ? 'Connect Angel One'
-      : 'Reconnect Angel One'
+      ? `Connect ${name}`
+      : `Reconnect ${name}`
 
   const handleReconnect = async () => {
     setBusy(true)
     setError('')
     try {
-      const result = await connectBroker()
+      const result = await connectBroker(brokerId || undefined)
       if (!result.connected) {
-        setError(result.error || 'Connect failed. Update credentials if Angel One details changed.')
+        setError(result.error || `Connect failed. Update credentials if ${name} details changed.`)
         return
       }
       const [status, funds] = await Promise.all([

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -237,12 +237,16 @@ def _live_net_qty(
 ) -> int:
     from trading_shared.models.order import BrokerOrder
 
+    start_ist = datetime.combine(datetime.now(IST).date(), dt_time.min, tzinfo=IST)
+    start_utc = start_ist.astimezone(timezone.utc).replace(tzinfo=None)
+
     rows = (
         db.query(BrokerOrder)
         .filter(
             BrokerOrder.user_id == user_id,
             BrokerOrder.execution_mode == "live",
             BrokerOrder.status.in_(("submitted", "open", "complete", "filled", "executed")),
+            BrokerOrder.created_at >= start_utc,
         )
         .all()
     )

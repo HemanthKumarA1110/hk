@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import pandas as pd
 
+from trading_shared.strategies.swing_desk.exits import layered_exit_check, update_trailing_layers
 from trading_shared.strategies.swing_desk.session import swing_low
+from trading_shared.strategies.swing_desk.sizing import atr_stop
 from trading_shared.strategies.swing_desk.strategies.base import SwingSignal, SwingStrategy
 
 MIN_EMA_SEP_PCT = 0.15
 VOL_MULT = 1.05
 TRAIL_PCT = 5.5
-MAX_STOP_PCT = 5.5
-MAX_EXTENSION_PCT = 12.0
+ATR_STOP_MULT = 2.0
+MAX_EXTENSION_ATR = 2.5
 
 
 class EmaTrendStrategy(SwingStrategy):
@@ -20,7 +22,7 @@ class EmaTrendStrategy(SwingStrategy):
     max_hold_days = 45
 
     def try_entry(self, df: pd.DataFrame, idx: int, in_position: bool) -> SwingSignal | None:
-        if in_position or idx < 55:
+        if in_position or idx < 210:
             return None
         row = df.iloc[idx]
         prev = df.iloc[idx - 1]
@@ -30,14 +32,17 @@ class EmaTrendStrategy(SwingStrategy):
         ema200 = float(row.get("ema200") or close)
         prev_ema20 = float(prev["ema20"])
         prev_ema50 = float(prev["ema50"])
+        atr_val = float(row.get("atr14") or 0)
 
         if close <= ema200 or ema50 < ema200 * 0.995:
             return None
         if ema20 <= prev_ema20:
             return None
+        if atr_val <= 0:
+            return None
 
-        extension = (close - ema20) / ema20 * 100 if ema20 else 0
-        if extension > MAX_EXTENSION_PCT:
+        # Extension filter in ATR units (less chase)
+        if (close - ema20) / atr_val > MAX_EXTENSION_ATR:
             return None
 
         sep_pct = (ema20 - ema50) / close * 100 if close else 0
@@ -50,14 +55,13 @@ class EmaTrendStrategy(SwingStrategy):
             return None
 
         if prev_ema20 <= prev_ema50 and ema20 > ema50 and close > ema20 and close > ema50:
-            swing_stop = swing_low(df, idx, 10)
-            pct_stop = round(close * (1 - MAX_STOP_PCT / 100), 2)
-            stop = max(swing_stop, pct_stop)
+            structural = swing_low(df, idx, 10)
+            stop = atr_stop(close, atr_val, mult=ATR_STOP_MULT, floor_stop=structural)
             if stop >= close:
                 return None
             return SwingSignal(
                 entry=close,
-                stoploss=round(stop, 2),
+                stoploss=stop,
                 strategy_id=self.id,
                 strategy_code=self.code,
                 max_hold_days=self.max_hold_days,
@@ -70,19 +74,12 @@ class EmaTrendStrategy(SwingStrategy):
             return None
         row = df.iloc[idx]
         prev = df.iloc[idx - 1]
-        self.update_position(position, row)
+        update_trailing_layers(position, row)
 
-        entry = float(position["entry_price"])
-        close = float(row["close"])
-        risk = entry - float(position["stoploss"])
-        target = entry + 2.5 * risk if risk > 0 else entry * 1.08
+        hit = layered_exit_check(position, df, idx, target_r=2.5)
+        if hit:
+            return hit
 
-        if self._hold_days_exceeded(position, idx):
-            return close, "max_hold"
-        if close >= target:
-            return close, "target"
         if float(prev["ema20"]) >= float(prev["ema50"]) and float(row["ema20"]) < float(row["ema50"]):
-            return close, "ema_cross"
-        if self._stop_hit(position, row):
-            return float(position["stoploss"]), "trailing_stop"
+            return float(row["close"]), "ema_cross"
         return None

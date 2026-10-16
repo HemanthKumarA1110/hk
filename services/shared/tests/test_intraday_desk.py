@@ -87,7 +87,7 @@ def test_orb_detects_breakout():
 
 def test_intraday_backtest_runs_for_each_strategy():
     df = _demo_intraday_df(14)
-    for code in ("INTRA-ORB", "INTRA-VWAP-ORB"):
+    for code in ("INTRA-ORB", "INTRA-VWAP-ORB", "INTRA-ORB-VWAP-ADX"):
         result = run_intraday_strategy_backtest(df, code, "SBIN-EQ", initial_capital=100000)
         assert result["strategy_code"] == code
         assert "total_trades" in result
@@ -146,3 +146,5 @@ def test_intraday_desk_default_config():
     assert cfg["capital"] > 0
     assert "INTRA-ORB" in cfg["intraday_strategy_settings"]
     assert "INTRA-VWAP-ORB" in cfg["intraday_strategy_settings"]
+    assert "INTRA-ORB-VWAP-ADX" in cfg["intraday_strategy_settings"]
+    assert cfg["intraday_strategy_settings"]["INTRA-ORB-VWAP-ADX"]["enabled"] is False

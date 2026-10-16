@@ -591,7 +591,7 @@ export default function StockMonitorPage() {
       </section>
 
       <p className="text-xs text-slate-600">
-        Alerts fire in this tab every ~10s while prices refresh. Connect Angel One on Account if LTP fails.
+        Alerts fire in this tab every ~10s while prices refresh. Connect a broker on Account if LTP fails.
         Changing SL/target re-arms that alert.
       </p>
     </div>

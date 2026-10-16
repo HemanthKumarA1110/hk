@@ -54,6 +54,8 @@ class BrokerCredential(Base):
     encrypted_client_code: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_password: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_totp_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    # Broker-specific extras (e.g. Kotak mobile) as encrypted JSON — survives Redis restarts.
+    encrypted_extras: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

@@ -16,7 +16,7 @@ export default function AIAutoToggle({ enabled, onToggle }) {
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         {!enabled && (
           <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2 mb-3">
-            Master switch OFF — live strategies wait for this toggle before placing Angel One orders
+            Master switch OFF — live strategies wait for this toggle before placing broker orders
           </p>
         )}
         <div className="flex items-center justify-between gap-4">
@@ -29,7 +29,7 @@ export default function AIAutoToggle({ enabled, onToggle }) {
           <button
             type="button"
             onClick={() => (enabled ? onToggle(false) : setShowModal(true))}
-            className={`rounded-xl px-6 py-3 font-semibold text-sm ${
+            className={`min-h-[44px] rounded-xl px-6 py-3 font-semibold text-sm ${
               enabled
                 ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                 : 'bg-emerald-500 text-slate-950'
@@ -55,14 +55,22 @@ export default function AIAutoToggle({ enabled, onToggle }) {
           <div className="max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6">
             <h3 className="text-lg font-semibold text-rose-300">Enable AI Auto Trading?</h3>
             <p className="text-sm text-slate-400 mt-3">
-              This will place real MARKET/MIS orders via Angel One when AI confidence ≥ 70%.
+              This will place real MARKET/MIS orders via your broker when AI confidence ≥ 70%.
               Losses can exceed expectations during volatile markets. You are responsible for all trades.
             </p>
-            <div className="flex gap-3 mt-6">
-              <button type="button" onClick={() => setShowModal(false)} className="flex-1 rounded-lg border border-slate-700 py-2">
+            <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6">
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="flex-1 min-h-[44px] rounded-lg border border-slate-700 py-2.5"
+              >
                 Cancel
               </button>
-              <button type="button" onClick={confirmEnable} className="flex-1 rounded-lg bg-emerald-500 text-slate-950 py-2 font-semibold">
+              <button
+                type="button"
+                onClick={confirmEnable}
+                className="flex-1 min-h-[44px] rounded-lg bg-emerald-500 text-slate-950 py-2.5 font-semibold"
+              >
                 I Understand — Enable
               </button>
             </div>
