@@ -30,9 +30,9 @@ def _import_neo_api():
         return NeoAPI
     except Exception as exc:  # pragma: no cover - optional dep
         raise KotakNeoAuthError(
-            "Kotak Neo SDK is not installed. Add "
-            '`pip install "git+https://github.com/Kotak-Neo/Kotak-neo-api-v2.git@v2.0.2#egg=neo_api_client"` '
-            "to this service image (auth, order, market-data, backtesting, celery, strategy, portfolio)."
+            "Kotak Neo SDK is not installed. Add the vendored client in "
+            "vendor/neo-api-client to this service image "
+            "(auth, order, market-data, backtesting, celery, strategy, portfolio)."
         ) from exc
 
 
