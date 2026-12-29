@@ -31,7 +31,7 @@ def test_stoploss_prefers_tighter_of_atr_and_or():
 
 
 def test_circuit_breaker_after_two_consecutive_stops():
-    s = VwapOrbTrendFilter()
+    s = VwapOrbTrendFilter({"max_consec_stops": 2, "max_trades_per_day": 2})
     day = datetime(2025, 1, 6).date()
     s.on_trade_closed(day=day, exit_reason="stoploss")
     assert s._entries_disabled is False
@@ -65,8 +65,8 @@ def test_entry_helpers_and_backtest_enrich():
         t += timedelta(minutes=5)
         price = close
     df = enrich_for_strategy(pd.DataFrame(rows), "INTRA-VWAP-ORB")
-    assert "vol_avg10" in df.columns
-    assert "ema9" in df.columns and "ema21" in df.columns
+    assert "vol_avg8" in df.columns or "vol_avg10" in df.columns
+    assert "ema5" in df.columns and "ema13" in df.columns
     s = VwapOrbTrendFilter()
     pos = {
         "side": "BUY",

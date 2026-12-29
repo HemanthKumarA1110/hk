@@ -73,11 +73,13 @@ class StreamStatusResponse(BaseModel):
     connected: bool
     desired: bool = False
     enabled: bool = False
+    broker: str | None = None
     subscriptions: int
     ticks_received: int
     last_tick_at: str | None = None
     scanner_running: bool
     scrip_master_updated_at: str | None = None
+    scrip_master_source: str | None = None
     message: str | None = None
 
 

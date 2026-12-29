@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import time
 
@@ -19,6 +20,7 @@ app = create_service_app("strategy-engine", "Scalping, intraday, and swing strat
 router = APIRouter(prefix="/api/v1/strategies", tags=["strategies"])
 
 _runner_task: asyncio.Task | None = None
+_hedge_task: asyncio.Task | None = None
 
 
 @router.post("/run", response_model=StrategyRunResponse)
@@ -105,7 +107,20 @@ def update_scalping_desk_config(
     key = _validate_desk_instrument(instrument)
     service = ScalpingDeskService(db, current_user.id, key)
     config = {**service.get_config(), **payload}
-    return service.save_config(config)
+    saved = service.save_config(config)
+    # When auto-sync is on, pull Angel One available cash into config.capital immediately
+    # so the Fallback / Session capital field updates without waiting for the next poll.
+    if saved.get("auto_capital_from_broker", True) and key in ("nifty50", "banknifty"):
+        try:
+            return asyncio.run(service.refresh_session_capital())
+        except Exception:
+            logger.exception(
+                "Session capital refresh failed after config save user_id=%s instrument=%s",
+                current_user.id,
+                key,
+            )
+            return saved
+    return saved
 
 
 @router.post("/scalping/desk/{instrument}/auto-trading")
@@ -120,6 +135,22 @@ def toggle_scalping_auto_trading(
     key = _validate_desk_instrument(instrument)
     service = ScalpingDeskService(db, current_user.id, key)
     return service.toggle_auto_trading(bool(payload.get("enabled")))
+
+
+@router.post("/scalping/desk/{instrument}/refresh-session")
+def refresh_scalping_session(
+    instrument: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    from trading_shared.strategies.scalping_desk.service import ScalpingDeskService
+
+    key = _validate_desk_instrument(instrument)
+    service = ScalpingDeskService(db, current_user.id, key)
+    result = service.refresh_auto_session()
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("reason") or "Fresh session blocked")
+    return result
 
 
 @router.post("/scalping/desk/{instrument}/close-active")
@@ -485,6 +516,181 @@ def strategy_status(_: User = Depends(get_current_user)) -> dict:
     }
 
 
+@router.get("/trading-mode")
+def get_trading_mode(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    from trading_shared.config import get_settings
+    from trading_shared.execution.trading_mode import TradingModeStore
+
+    return {"mode": TradingModeStore(get_settings().REDIS_URL).get(current_user.id)}
+
+
+@router.post("/trading-mode")
+def set_trading_mode(
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    from trading_shared.config import get_settings
+    from trading_shared.execution.trading_mode import MODE_LIVE, ModeSwitchError, TradingModeStore
+
+    wanted = str((payload or {}).get("mode") or "").strip().lower()
+    if wanted == MODE_LIVE and not (payload or {}).get("confirm_live"):
+        raise HTTPException(status_code=400, detail="Confirm the switch to live trading")
+    try:
+        mode = TradingModeStore(get_settings().REDIS_URL).set(current_user.id, wanted)
+    except ModeSwitchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"mode": mode}
+
+
+@router.get("/paper/summary")
+def paper_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    import redis
+
+    from trading_shared.config import get_settings
+    from trading_shared.execution.paper_engine import paper_dashboard
+    from trading_shared.execution.trading_mode import TradingModeStore
+
+    settings = get_settings()
+    client = redis.from_url(settings.REDIS_URL, decode_responses=True)
+    mode = TradingModeStore(settings.REDIS_URL).get(current_user.id)
+    return paper_dashboard(client, db, current_user.id, mode)
+
+
+@router.get("/paper/config")
+def get_paper_config(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    from trading_shared.execution.paper_engine import PaperTradingEngine
+
+    return {"config": PaperTradingEngine(db, current_user.id).get_config()}
+
+
+@router.put("/paper/config")
+def save_paper_config(
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    from trading_shared.execution.paper_engine import PaperTradingEngine
+
+    return {"config": PaperTradingEngine(db, current_user.id).save_config(payload or {})}
+
+
+def _hedge_service(db: Session, user_id: int, instrument: str):
+    import redis
+
+    from trading_shared.config import get_settings
+    from trading_shared.strategies.hedge_desk.service import HedgeDeskService
+
+    client = redis.from_url(get_settings().REDIS_URL, decode_responses=True)
+    return HedgeDeskService(db, user_id, _validate_desk_instrument(instrument), client)
+
+
+@router.get("/hedge/{instrument}")
+def hedge_snapshot(
+    instrument: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    return _hedge_service(db, current_user.id, instrument).snapshot()
+
+
+@router.put("/hedge/{instrument}/config")
+def hedge_save_config(
+    instrument: str,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    service = _hedge_service(db, current_user.id, instrument)
+    return {"config": service.save_config(payload or {})}
+
+
+@router.post("/hedge/{instrument}/evaluate")
+def hedge_evaluate(
+    instrument: str,
+    payload: dict | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    body = payload or {}
+    service = _hedge_service(db, current_user.id, instrument)
+    chain = body.get("chain")
+    features = body.get("features")
+    stale = bool(body.get("stale"))
+    if not chain:
+        from trading_shared.strategies.hedge_desk.market_state import load_market
+
+        loaded = load_market(db, service.redis, service.instrument_key)
+        chain = loaded["chain"]
+        features = features if features else loaded["features"]
+        stale = stale or bool(loaded["stale"])
+    return service.cycle(
+        chain=chain or {"rows": [], "spot": 0},
+        features=features or {},
+        stale=stale,
+        allow_entry=bool(body.get("allow_entry", True)),
+        quote_lots=int(body.get("lots") or 1),
+    )
+
+
+@router.post("/hedge/{instrument}/place")
+def hedge_place(
+    instrument: str,
+    payload: dict | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    body = payload or {}
+    service = _hedge_service(db, current_user.id, instrument)
+    from trading_shared.strategies.hedge_desk.market_state import load_market
+
+    loaded = load_market(db, service.redis, service.instrument_key)
+    chain = body.get("chain") or loaded["chain"]
+    features = body.get("features") or loaded["features"]
+    return service.place_manual(
+        chain,
+        features,
+        lots=int(body.get("lots") or 1),
+        strategy=body.get("strategy"),
+        stale=bool(body.get("stale") or loaded["stale"]),
+    )
+
+
+@router.post("/hedge/{instrument}/exit")
+def hedge_emergency_exit(
+    instrument: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    service = _hedge_service(db, current_user.id, instrument)
+    from trading_shared.strategies.hedge_desk.market_state import load_market
+
+    loaded = load_market(db, service.redis, service.instrument_key)
+    return service.emergency_exit(loaded.get("chain"))
+
+
+@router.post("/hedge/{instrument}/backtest")
+def hedge_backtest(
+    instrument: str,
+    payload: dict | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    from trading_shared.strategies.hedge_desk.backtest import prepare_hedge_backtest
+
+    try:
+        return prepare_hedge_backtest(db, current_user.id, _validate_desk_instrument(instrument), payload or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 app.include_router(router)
 
 
@@ -517,6 +723,54 @@ async def _ensure_scrip_master() -> None:
         logger.exception("Failed to bootstrap scrip master; index lookups will use static fallbacks")
 
 
+def _manage_open_hedges(db) -> None:
+    """Mark open hedges and close them on stop or target. Auto entry stays off."""
+    import redis
+
+    from trading_shared.config import get_settings
+    from trading_shared.execution.trading_mode import TradingModeStore
+    from trading_shared.strategies.hedge_desk.constants import INSTRUMENTS
+    from trading_shared.strategies.hedge_desk.market_state import load_market
+    from trading_shared.strategies.hedge_desk.service import HedgeDeskService
+
+    client = redis.from_url(get_settings().REDIS_URL, decode_responses=True)
+    modes = TradingModeStore(get_settings().REDIS_URL)
+    user_ids = {row[0] for row in db.query(User.id).all()}
+    for user_id in user_ids:
+        mode = modes.get(user_id)
+        for instrument in INSTRUMENTS:
+            raw = client.get(f"hedge:desk:{user_id}:{instrument}:{mode}")
+            if not raw:
+                continue
+            try:
+                book = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not book.get("active"):
+                continue
+            service = HedgeDeskService(db, user_id, instrument, client)
+            loaded = load_market(db, client, instrument)
+            service.cycle(
+                chain=loaded["chain"],
+                features=loaded["features"],
+                stale=bool(loaded.get("stale")),
+                allow_entry=False,
+            )
+
+
+async def _hedge_exit_loop() -> None:
+    while True:
+        try:
+            db = SessionLocal()
+            try:
+                _manage_open_hedges(db)
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("Hedge exit loop failed")
+        await asyncio.sleep(5)
+
+
 async def _strategy_loop() -> None:
     while True:
         try:
@@ -532,7 +786,8 @@ async def _strategy_loop() -> None:
 
 @app.on_event("startup")
 async def on_startup() -> None:
-    global _runner_task
+    global _runner_task, _hedge_task
     wait_for_db()
     await _ensure_scrip_master()
     _runner_task = asyncio.create_task(_strategy_loop())
+    _hedge_task = asyncio.create_task(_hedge_exit_loop())

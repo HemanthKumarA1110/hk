@@ -888,10 +888,19 @@ def evaluate_smc_strategy(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """Evaluate one SMC strategy on latest candles."""
     if len(df) < 60:
         return None
+    if not skip_session:
+        from trading_shared.strategies.scalping_desk.battle_tested_scalp import in_battle_session
+
+        ts = df.iloc[-1].get("timestamp") if len(df) else None
+        if not in_battle_session(
+            ts, df=df, instrument_key=instrument_key, battle_session_enabled=battle_session_enabled
+        ):
+            return None
     if instrument_key == "banknifty" and strategy_id == "smc_fvg_ob_bos":
         from trading_shared.strategies.scalping_desk.smc_fvg_ob_bos_tuning import merge_smc_fvg_ob_bos_params
 
@@ -921,8 +930,18 @@ def evaluate_smc_best(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     fixed_strategy_id: str | None = None,
+    skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> tuple[ScalpSignal | None, dict[str, Any]]:
     """Try SMC strategies in priority order; return signal + metadata."""
+    if not skip_session:
+        from trading_shared.strategies.scalping_desk.battle_tested_scalp import in_battle_session
+
+        ts = df.iloc[-1].get("timestamp") if df is not None and len(df) else None
+        if not in_battle_session(
+            ts, df=df, instrument_key=instrument_key, battle_session_enabled=battle_session_enabled
+        ):
+            return None, {"strategy_family": "smc", "selection_reason": "outside session window"}
     order = [fixed_strategy_id] if fixed_strategy_id else list(SMC_STRATEGY_IDS)
     order = [s for s in order if s in SMC_EVALUATORS]
     mtf = build_mtf_context(df)

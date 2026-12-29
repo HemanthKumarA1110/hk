@@ -21,6 +21,7 @@ def guard_status(
     *,
     daily_stop: dict[str, Any] | None = None,
     expiry_handler: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Evaluate all safety guards and return enforcement flags."""
     daily_pnl = float(state.get("daily_pnl") or 0)
@@ -37,9 +38,25 @@ def guard_status(
     auto_on = bool(config.get("auto_trading_enabled"))
 
     stop_decision = daily_stop or {}
-    ai_stopped = bool(state.get("ai_daily_stop") or stop_decision.get("stop_trading"))
+    from trading_shared.strategies.scalping_desk.daily_stop import ai_daily_stop_is_enabled
 
-    now_ist = datetime.now(IST)
+    ai_stop_on = ai_daily_stop_is_enabled(config)
+    ai_stopped = ai_stop_on and bool(
+        state.get("ai_daily_stop") or stop_decision.get("stop_trading")
+    )
+
+    if now is not None:
+        now_ist = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
+    else:
+        now_ist = datetime.now(IST)
+    battle_on = bool(config.get("battle_session_enabled", True))
+    from trading_shared.strategies.scalping_desk.battle_tested_scalp import (
+        evaluate_battle_session,
+        in_battle_session,
+    )
+
+    session_ok = in_battle_session(now_ist, battle_session_enabled=battle_on)
+    session_info = evaluate_battle_session(now_ist, battle_session_enabled=battle_on)
     force_exit = now_ist.hour > FORCE_EXIT_HOUR_IST[0] or (
         now_ist.hour == FORCE_EXIT_HOUR_IST[0] and now_ist.minute >= FORCE_EXIT_HOUR_IST[1]
     )
@@ -74,6 +91,7 @@ def guard_status(
         and gap_ok
         and not force_exit
         and stream_connected
+        and session_ok
     )
 
     can_enter_paper = can_enter
@@ -90,6 +108,8 @@ def guard_status(
         alerts.append("Market close cutoff (3:15 PM IST) — force exit active")
     if auto_on and not stream_connected:
         alerts.append("Stream disconnected — auto trading paused")
+    if auto_on and not session_ok:
+        alerts.append(session_info.get("summary") or "Outside allowed session window")
     if not gap_ok:
         alerts.append(f"Minimum {MIN_TRADE_GAP_MINUTES}m gap between trades")
     if has_open_trade:
@@ -106,6 +126,7 @@ def guard_status(
         "trades_capped": trades_capped,
         "ai_daily_stop": ai_stopped,
         "ai_daily_stop_reason": state.get("ai_daily_stop_reason") or stop_decision.get("reason"),
+        "ai_daily_stop_enabled": ai_stop_on,
         "gap_ok": gap_ok,
         "stream_connected": stream_connected,
         "has_open_trade": has_open_trade,
@@ -122,4 +143,8 @@ def guard_status(
         "loss_guard_pct": min(abs(daily_pnl) / max(abs(max_loss), 1) * 100, 100) if max_loss else 0,
         "daily_stop": stop_decision,
         "expiry_handler": expiry_handler,
+        "session_ok": session_ok,
+        "battle_session_enabled": battle_on,
+        "session_window": session_info.get("active_window"),
+        "session_mode": session_info.get("mode"),
     }

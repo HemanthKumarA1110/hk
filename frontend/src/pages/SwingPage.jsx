@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import { fetchOrderStatus, fetchSwingSignals, fetchSwingStrategies, fetchSwingDesk, scanSwingPicks } from '../api'
-import AngelOneAccountPanel from '../components/AngelOneAccountPanel'
 import DeskBacktestModule from '../components/DeskBacktestModule'
 import SwingAutoTradingPanel from '../components/SwingAutoTradingPanel'
 import SwingStrategyPanel from '../components/SwingStrategyPanel'
@@ -81,7 +80,7 @@ export default function SwingPage() {
           <p className="text-violet-400 text-xs uppercase tracking-widest">Swing Desk</p>
           <h2 className="text-3xl font-bold mt-1">Daily / Weekly Setups</h2>
           <p className="text-slate-400 mt-1">
-            Top 10 Nifty 50 picks from Angel One daily history · 5–20% target logic
+            Top 10 Nifty 50 picks from broker daily history · 5–20% target logic
           </p>
           {payload.generated_at && (
             <p className="text-xs text-slate-500 mt-2">
@@ -92,7 +91,7 @@ export default function SwingPage() {
           )}
           {orderStatus && (
             <p className="text-xs mt-2 text-slate-500">
-              Orders use live Angel One · Delivery · Market
+              Orders use live broker · Delivery · Market
             </p>
           )}
         </div>
@@ -112,12 +111,12 @@ export default function SwingPage() {
         <h3 className="font-semibold mb-3">Top 10 Swing Picks</h3>
         {signals.length === 0 && !scanning && (
           <p className="text-sm text-slate-500">
-            No swing setups yet. Click <strong>Scan Top 10 Picks</strong> to analyse Nifty 50 using Angel One
+            No swing setups yet. Click <strong>Scan Top 10 Picks</strong> to analyse Nifty 50 using broker
             history.
           </p>
         )}
         {scanning && signals.length === 0 && (
-          <p className="text-sm text-slate-400">Fetching daily candles from Angel One for Nifty 50 stocks…</p>
+          <p className="text-sm text-slate-400">Fetching daily candles from broker for Nifty 50 stocks…</p>
         )}
         {signals.length > 0 && (
           <table className="w-full text-sm">
@@ -195,8 +194,6 @@ export default function SwingPage() {
           </table>
         )}
       </section>
-
-      <AngelOneAccountPanel />
 
       <SwingAutoTradingPanel strategies={strategies} />
 

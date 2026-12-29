@@ -7,6 +7,7 @@ import {
 } from '../api'
 import { getEnabledIntradayCodes } from './IntradayStrategyPanel'
 import IntradayStrategyPanel from './IntradayStrategyPanel'
+import DynamicTrailingPanel from './scalping/DynamicTrailingPanel'
 
 function formatApiError(err, fallback) {
   const detail = err.response?.data?.detail
@@ -19,8 +20,9 @@ function buildStrategySettings(strategies) {
   const enabledCodes = getEnabledIntradayCodes()
   const settings = {}
   for (const s of strategies) {
+    const defaultOn = s.live_default_enabled !== false
     settings[s.code] = {
-      enabled: enabledCodes ? enabledCodes.includes(s.code) : true,
+      enabled: enabledCodes ? enabledCodes.includes(s.code) : defaultOn,
     }
   }
   return settings
@@ -56,6 +58,7 @@ export default function IntradayAutoTradingPanel({ strategies = [], embedded = f
   const guards = desk?.guards || {}
   const autoOn = Boolean(cfg.auto_trading_enabled)
   const mode = cfg.strategy_mode || 'ai'
+  const paperMode = desk?.trading_mode === 'paper' || desk?.paper_mode
 
   const updateDraft = (key, value) => {
     setDraft((prev) => ({ ...(prev || cfg), [key]: value }))
@@ -136,7 +139,7 @@ export default function IntradayAutoTradingPanel({ strategies = [], embedded = f
             <h3 className="font-semibold text-lg mt-1">Intraday Bot</h3>
             <p className="text-xs text-slate-500 mt-1">
               AI picks top Nifty 50 stocks · enters & exits · flat by 3:15 PM IST ·{' '}
-              live orders · background ~60s
+              {paperMode ? 'paper orders' : 'live orders'} · background ~60s
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -169,6 +172,17 @@ export default function IntradayAutoTradingPanel({ strategies = [], embedded = f
               {autoOn ? 'Turn OFF' : 'Turn ON'}
             </button>
           </div>
+        </div>
+
+        <div className="mb-4">
+          <DynamicTrailingPanel
+            config={cfg}
+            title="Price trail for intraday stocks"
+            description="The stop follows the stock price and never loosens. The strategy stop stays in place until this trail is tighter. Leave this off until you have checked it in paper mode."
+            atrPriceLabel="price"
+            atrIndexLabel="index"
+            onChange={(next) => persistConfig(next)}
+          />
         </div>
 
         {error && <p className="text-rose-400 text-sm mb-3">{error}</p>}
@@ -298,7 +312,8 @@ export default function IntradayAutoTradingPanel({ strategies = [], embedded = f
                   <th className="py-1 text-left pr-3">Symbol</th>
                   <th className="py-1 text-left pr-3">Strategy</th>
                   <th className="py-1 text-left pr-3">Qty</th>
-                  <th className="py-1 text-left">Entry</th>
+                  <th className="py-1 text-left pr-3">Entry</th>
+                  <th className="py-1 text-left">Trail SL</th>
                 </tr>
               </thead>
               <tbody>
@@ -307,7 +322,8 @@ export default function IntradayAutoTradingPanel({ strategies = [], embedded = f
                     <td className="py-1.5 pr-3 font-medium">{p.symbol?.replace('-EQ', '')}</td>
                     <td className="py-1.5 pr-3 font-mono text-cyan-300">{p.strategy_code}</td>
                     <td className="py-1.5 pr-3">{p.qty}</td>
-                    <td className="py-1.5">₹{Number(p.entry).toFixed(2)}</td>
+                    <td className="py-1.5 pr-3">₹{Number(p.entry).toFixed(2)}</td>
+                    <td className="py-1.5">{p.dynamic_sl != null ? `₹${Number(p.dynamic_sl).toFixed(2)}` : '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -321,7 +337,7 @@ export default function IntradayAutoTradingPanel({ strategies = [], embedded = f
           <div className="max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6">
             <h3 className="text-lg font-semibold text-cyan-300">Enable intraday auto trading?</h3>
             <p className="text-sm text-slate-400 mt-3">
-              The bot will scan Nifty 50, pick top stocks, and place live{' '}
+              The bot will scan Nifty 50, pick top stocks, and place {paperMode ? 'paper' : 'live'}{' '}
               intraday orders. AI mode uses the decision engine for entry/exit. Losses can exceed
               your daily limit in fast markets — review capital and max loss settings first.
             </p>

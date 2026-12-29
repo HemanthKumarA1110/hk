@@ -40,10 +40,12 @@ ROUTES = {
     "trade_book": "/rest/secure/angelbroking/order/v1/getTradeBook",
     "position": "/rest/secure/angelbroking/order/v1/getPosition",
     "holding": "/rest/secure/angelbroking/portfolio/v1/getHolding",
+    "all_holding": "/rest/secure/angelbroking/portfolio/v1/getAllHolding",
     "ltp": "/rest/secure/angelbroking/order/v1/getLtpData",
     "candles": "/rest/secure/angelbroking/historical/v1/getCandleData",
     "search_scrip": "/rest/secure/angelbroking/order/v1/searchScrip",
     "convert_position": "/rest/secure/angelbroking/order/v1/convertPosition",
+    "estimate_charges": "/rest/secure/angelbroking/brokerage/v1/estimateCharges",
 }
 
 INDEX_TOKENS = {

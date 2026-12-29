@@ -1,0 +1,467 @@
+{
+  "generated_at": "2026-09-04T10:26:03Z",
+  "elapsed_sec": 275.1,
+  "data_honesty": "Universe load attempted 50 Nifty names for 180d. Angel rate limits caused 39 DB fallbacks (~2 trading days). Comparison uses 9 Angel series only (>=1000 bars, ~2026-05-29 to 2026-09-04). Enrichment retry of prior OFAT liquid names also fell back to sparse DB.",
+  "strategies": [
+    {
+      "strategy_code": "INTRA-ORB",
+      "meta": {
+        "from_date": "2026-05-29",
+        "to_date": "2026-09-04",
+        "requested_window": "2026-03-08 -> 2026-09-04 (180d request)",
+        "source": "angel_one_filtered_ge1000bars",
+        "symbols": 9,
+        "symbol_list": [
+          "SBIN-EQ",
+          "LT-EQ",
+          "ASIANPAINT-EQ",
+          "GRASIM-EQ",
+          "TECHM-EQ",
+          "CIPLA-EQ",
+          "HEROMOTOCO-EQ",
+          "TATACONSUM-EQ",
+          "ONGC-EQ"
+        ],
+        "bars_per_symbol": 5189,
+        "host": "i-0f00fae4968e466e1 / 16.192.115.204 (trading-strategy-engine)",
+        "split": "IS 0-60% / OOS 60-100% by bar index",
+        "capital": 100000,
+        "note": "Universe load attempted 50 Nifty names for 180d. Angel rate limits caused 39 DB fallbacks (~2 trading days). Comparison uses 9 Angel series only (>=1000 bars, ~2026-05-29 to 2026-09-04). Enrichment retry of prior OFAT liquid names also fell back to sparse DB."
+      },
+      "baseline": "A_baseline",
+      "best_candidate": "E_vol_filter",
+      "recommend_change_defaults": false,
+      "note": "Keep A_baseline. All packs negative expectancy; ORB sample too thin (6-29 trades) for live promotion. E least bad but not positive OOS.",
+      "rows": [
+        {
+          "variation": "A_baseline",
+          "label": "Baseline (current defaults)",
+          "full": {
+            "trades": 7,
+            "wins": 1,
+            "losses": 6,
+            "win_rate": 14.29,
+            "profit_factor": 0.24,
+            "expectancy": -21.82,
+            "net_pnl": -152.76,
+            "max_dd": 0.2,
+            "avg_r": -0.43,
+            "max_cl": 6,
+            "long": 7,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -34.52,
+            "max_dd": 0.14
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "B_confirmed_breakout",
+          "label": "Confirmed breakout",
+          "full": {
+            "trades": 7,
+            "wins": 1,
+            "losses": 6,
+            "win_rate": 14.29,
+            "profit_factor": 0.24,
+            "expectancy": -21.82,
+            "net_pnl": -152.76,
+            "max_dd": 0.2,
+            "avg_r": -0.43,
+            "max_cl": 6,
+            "long": 7,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -34.52,
+            "max_dd": 0.14
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "C_trend_filter",
+          "label": "+ trend filter",
+          "full": {
+            "trades": 7,
+            "wins": 1,
+            "losses": 6,
+            "win_rate": 14.29,
+            "profit_factor": 0.24,
+            "expectancy": -21.82,
+            "net_pnl": -152.76,
+            "max_dd": 0.2,
+            "avg_r": -0.43,
+            "max_cl": 6,
+            "long": 7,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -34.52,
+            "max_dd": 0.14
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "D_dynamic_stop",
+          "label": "Dynamic stop",
+          "full": {
+            "trades": 7,
+            "wins": 2,
+            "losses": 5,
+            "win_rate": 28.57,
+            "profit_factor": 0.66,
+            "expectancy": -9.08,
+            "net_pnl": -63.55,
+            "max_dd": 0.13,
+            "avg_r": 0.14,
+            "max_cl": 3,
+            "long": 7,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -14.4,
+            "max_dd": 0.11
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "E_vol_filter",
+          "label": "Volatility filter",
+          "full": {
+            "trades": 6,
+            "wins": 2,
+            "losses": 4,
+            "win_rate": 33.33,
+            "profit_factor": 0.85,
+            "expectancy": -3.46,
+            "net_pnl": -20.79,
+            "max_dd": 0.09,
+            "avg_r": 0.33,
+            "max_cl": 2,
+            "long": 6,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -4.95,
+            "max_dd": 0.07
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "F_profit_taking",
+          "label": "Improved profit-taking",
+          "full": {
+            "trades": 6,
+            "wins": 3,
+            "losses": 3,
+            "win_rate": 50.0,
+            "profit_factor": 0.41,
+            "expectancy": -9.78,
+            "net_pnl": -58.7,
+            "max_dd": 0.1,
+            "avg_r": 0.04,
+            "max_cl": 2,
+            "long": 6,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -23.11,
+            "max_dd": 0.07
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "G_trail_variant",
+          "label": "Trailing variations",
+          "full": {
+            "trades": 29,
+            "wins": 5,
+            "losses": 24,
+            "win_rate": 17.24,
+            "profit_factor": 0.09,
+            "expectancy": -18.93,
+            "net_pnl": -548.93,
+            "max_dd": 0.55,
+            "avg_r": -0.34,
+            "max_cl": 9,
+            "long": 29,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": -15.15,
+            "max_dd": 0.11
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "H_full_optimized",
+          "label": "Full optimized pack",
+          "full": {
+            "trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "win_rate": 0.0,
+            "profit_factor": 0.0,
+            "expectancy": 0.0,
+            "net_pnl": 0.0,
+            "max_dd": 0.0,
+            "avg_r": 0.0,
+            "max_cl": 0,
+            "long": 0,
+            "short": 0
+          },
+          "oos": {
+            "expectancy": 0.0,
+            "max_dd": 0.0
+          },
+          "in_sample": {},
+          "fragile_flags": [
+            "thin_sample"
+          ]
+        }
+      ]
+    },
+    {
+      "strategy_code": "INTRA-VWAP-ORB",
+      "meta": {
+        "from_date": "2026-05-29",
+        "to_date": "2026-09-04",
+        "requested_window": "2026-03-08 -> 2026-09-04 (180d request)",
+        "source": "angel_one_filtered_ge1000bars",
+        "symbols": 9,
+        "symbol_list": [
+          "SBIN-EQ",
+          "LT-EQ",
+          "ASIANPAINT-EQ",
+          "GRASIM-EQ",
+          "TECHM-EQ",
+          "CIPLA-EQ",
+          "HEROMOTOCO-EQ",
+          "TATACONSUM-EQ",
+          "ONGC-EQ"
+        ],
+        "bars_per_symbol": 5189,
+        "host": "i-0f00fae4968e466e1 / 16.192.115.204 (trading-strategy-engine)",
+        "split": "IS 0-60% / OOS 60-100% by bar index",
+        "capital": 100000,
+        "note": "Universe load attempted 50 Nifty names for 180d. Angel rate limits caused 39 DB fallbacks (~2 trading days). Comparison uses 9 Angel series only (>=1000 bars, ~2026-05-29 to 2026-09-04). Enrichment retry of prior OFAT liquid names also fell back to sparse DB."
+      },
+      "baseline": "A_baseline",
+      "best_candidate": "B_confirmed_breakout",
+      "recommend_change_defaults": false,
+      "note": "Keep A_baseline. B edges OOS expectancy/DD slightly but still deeply negative PF/expectancy. E-H reduce DD via fewer trades but flagged fragile. Do not promote H.",
+      "rows": [
+        {
+          "variation": "A_baseline",
+          "label": "Baseline (current defaults)",
+          "full": {
+            "trades": 666,
+            "wins": 322,
+            "losses": 344,
+            "win_rate": 48.35,
+            "profit_factor": 0.39,
+            "expectancy": -12.2,
+            "net_pnl": -8124.26,
+            "max_dd": 8.28,
+            "avg_r": 0.27,
+            "max_cl": 9,
+            "long": 278,
+            "short": 388
+          },
+          "oos": {
+            "expectancy": -13.23,
+            "max_dd": 3.38
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "B_confirmed_breakout",
+          "label": "Confirmed breakout",
+          "full": {
+            "trades": 634,
+            "wins": 305,
+            "losses": 329,
+            "win_rate": 48.11,
+            "profit_factor": 0.4,
+            "expectancy": -11.91,
+            "net_pnl": -7548.95,
+            "max_dd": 7.66,
+            "avg_r": 0.26,
+            "max_cl": 12,
+            "long": 266,
+            "short": 368
+          },
+          "oos": {
+            "expectancy": -11.47,
+            "max_dd": 2.8
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "C_trend_filter",
+          "label": "+ trend filter",
+          "full": {
+            "trades": 614,
+            "wins": 293,
+            "losses": 321,
+            "win_rate": 47.72,
+            "profit_factor": 0.4,
+            "expectancy": -12.08,
+            "net_pnl": -7417.61,
+            "max_dd": 7.54,
+            "avg_r": 0.25,
+            "max_cl": 11,
+            "long": 252,
+            "short": 362
+          },
+          "oos": {
+            "expectancy": -11.56,
+            "max_dd": 2.69
+          },
+          "in_sample": {},
+          "fragile_flags": []
+        },
+        {
+          "variation": "D_dynamic_stop",
+          "label": "Dynamic stop",
+          "full": {
+            "trades": 608,
+            "wins": 280,
+            "losses": 328,
+            "win_rate": 46.05,
+            "profit_factor": 0.36,
+            "expectancy": -12.29,
+            "net_pnl": -7470.24,
+            "max_dd": 7.49,
+            "avg_r": 0.24,
+            "max_cl": 11,
+            "long": 247,
+            "short": 361
+          },
+          "oos": {
+            "expectancy": -13.91,
+            "max_dd": 3.11
+          },
+          "in_sample": {},
+          "fragile_flags": [
+            "pnl_up_expectancy_flat"
+          ]
+        },
+        {
+          "variation": "E_vol_filter",
+          "label": "Volatility filter",
+          "full": {
+            "trades": 448,
+            "wins": 198,
+            "losses": 250,
+            "win_rate": 44.2,
+            "profit_factor": 0.33,
+            "expectancy": -12.83,
+            "net_pnl": -5749.19,
+            "max_dd": 5.77,
+            "avg_r": 0.23,
+            "max_cl": 13,
+            "long": 175,
+            "short": 273
+          },
+          "oos": {
+            "expectancy": -13.66,
+            "max_dd": 2.37
+          },
+          "in_sample": {},
+          "fragile_flags": [
+            "pnl_up_expectancy_flat"
+          ]
+        },
+        {
+          "variation": "F_profit_taking",
+          "label": "Improved profit-taking",
+          "full": {
+            "trades": 448,
+            "wins": 198,
+            "losses": 250,
+            "win_rate": 44.2,
+            "profit_factor": 0.33,
+            "expectancy": -12.83,
+            "net_pnl": -5749.19,
+            "max_dd": 5.77,
+            "avg_r": 0.23,
+            "max_cl": 13,
+            "long": 175,
+            "short": 273
+          },
+          "oos": {
+            "expectancy": -13.66,
+            "max_dd": 2.37
+          },
+          "in_sample": {},
+          "fragile_flags": [
+            "pnl_up_expectancy_flat"
+          ]
+        },
+        {
+          "variation": "G_trail_variant",
+          "label": "Trailing variations",
+          "full": {
+            "trades": 443,
+            "wins": 188,
+            "losses": 255,
+            "win_rate": 42.44,
+            "profit_factor": 0.31,
+            "expectancy": -13.57,
+            "net_pnl": -6012.02,
+            "max_dd": 6.03,
+            "avg_r": 0.2,
+            "max_cl": 13,
+            "long": 170,
+            "short": 273
+          },
+          "oos": {
+            "expectancy": -14.35,
+            "max_dd": 2.47
+          },
+          "in_sample": {},
+          "fragile_flags": [
+            "pnl_up_expectancy_flat"
+          ]
+        },
+        {
+          "variation": "H_full_optimized",
+          "label": "Full optimized pack",
+          "full": {
+            "trades": 421,
+            "wins": 175,
+            "losses": 246,
+            "win_rate": 41.57,
+            "profit_factor": 0.34,
+            "expectancy": -12.88,
+            "net_pnl": -5421.5,
+            "max_dd": 5.51,
+            "avg_r": 0.26,
+            "max_cl": 14,
+            "long": 165,
+            "short": 256
+          },
+          "oos": {
+            "expectancy": -13.43,
+            "max_dd": 2.2
+          },
+          "in_sample": {},
+          "fragile_flags": [
+            "pnl_up_expectancy_flat"
+          ]
+        }
+      ]
+    }
+  ]
+}

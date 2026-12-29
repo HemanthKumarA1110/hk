@@ -32,9 +32,10 @@ QUICK = os.environ.get("QUICK", "0") == "1"
 
 
 def baseline_params() -> dict[str, Any]:
-    from trading_shared.strategies.intraday_desk.intra_vwap_orb_tuning import INTRA_VWAP_ORB_LEGACY
+    """A_baseline — current production defaults (NOT legacy)."""
+    from trading_shared.strategies.intraday_desk.intra_vwap_orb_tuning import INTRA_VWAP_ORB_DEFAULTS
 
-    return dict(INTRA_VWAP_ORB_LEGACY)
+    return dict(INTRA_VWAP_ORB_DEFAULTS)
 
 
 def _coverage_ok(df, from_date: date, to_date: date) -> bool:

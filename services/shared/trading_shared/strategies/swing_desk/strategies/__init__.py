@@ -1,4 +1,4 @@
-"""Registry of swing desk strategies."""
+"""Registry of swing desk strategies (live catalog: EMA / RSI / BO-ATR)."""
 
 from __future__ import annotations
 

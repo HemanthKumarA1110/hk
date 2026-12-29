@@ -26,12 +26,17 @@ def run_swing_portfolio_backtest(
     strategy_code: str,
     *,
     initial_capital: float = 100_000.0,
-    risk_pct: float = 1.0,
+    risk_pct: float = 0.75,
     max_open_positions: int = 5,
     ai_entry: bool = False,
     ai_exit: bool = False,
+    use_next_day_execution: bool = True,
 ) -> dict:
-    """Run long-only swing strategy across multiple symbols with concurrent position cap."""
+    """Run long-only swing strategy across multiple symbols with concurrent position cap.
+
+    When use_next_day_execution=True (default), signals are detected on bar close and
+    filled at the next bar's open — avoids same-bar lookahead bias.
+    """
     entry_meta = catalog_entry(strategy_code)
     if not entry_meta:
         raise ValueError(f"Unknown swing strategy code: {strategy_code}")
@@ -48,10 +53,77 @@ def run_swing_portfolio_backtest(
     max_len = max(len(df) for df in prepared.values())
     cash = initial_capital
     positions: dict[str, dict] = {}
+    pending_entries: dict[str, object] = {}  # symbol -> signal (fill next open)
+    last_exit_bar: dict[str, int] = {}
+    cooldown_bars = int(getattr(strategy, "cooldown_bars", 0) or 0)
     trades: list[BacktestTrade] = []
     equity_curve: list[float] = []
+    attribution: list[dict] = []
 
     for bar_idx in range(WARMUP_BARS, max_len):
+        # --- fill pending entries at today's open (next-day execution) ---
+        if use_next_day_execution and pending_entries:
+            for symbol, signal in list(pending_entries.items()):
+                if symbol in positions or len(positions) >= max_open_positions:
+                    pending_entries.pop(symbol, None)
+                    continue
+                if cooldown_bars > 0 and symbol in last_exit_bar:
+                    if bar_idx - int(last_exit_bar[symbol]) < cooldown_bars:
+                        pending_entries.pop(symbol, None)
+                        continue
+                df = prepared.get(symbol)
+                if df is None or bar_idx >= len(df):
+                    pending_entries.pop(symbol, None)
+                    continue
+                row = df.iloc[bar_idx]
+                entry = round(float(row["open"]), 2)
+                if entry <= 0:
+                    pending_entries.pop(symbol, None)
+                    continue
+                # Recenter stop relative to signal risk distance
+                signal_risk = float(signal.entry) - float(signal.stoploss)
+                stop = round(entry - signal_risk, 2) if signal_risk > 0 else float(signal.stoploss)
+                if stop >= entry:
+                    pending_entries.pop(symbol, None)
+                    continue
+                equity = cash + sum(
+                    float(prepared[s].iloc[min(bar_idx, len(prepared[s]) - 1)]["close"]) * positions[s]["qty"]
+                    for s in positions
+                    if s in prepared
+                )
+                qty = position_qty(equity, entry, stop, risk_pct)
+                notional = position_notional(qty, entry)
+                entry_cost = swing_entry_cost(entry, qty)
+                total_outlay = notional + entry_cost
+                if qty <= 0 or total_outlay > cash:
+                    unit_cost = entry * (1 + 0.0005)
+                    affordable = int((cash * 0.99) // unit_cost) if unit_cost > 0 else 0
+                    if affordable <= 0:
+                        pending_entries.pop(symbol, None)
+                        continue
+                    qty = affordable
+                    notional = position_notional(qty, entry)
+                    entry_cost = swing_entry_cost(entry, qty)
+                    total_outlay = notional + entry_cost
+                cash -= total_outlay
+                positions[symbol] = {
+                    "entry_idx": bar_idx,
+                    "entry_ts": str(row.get("timestamp", bar_idx)),
+                    "entry_price": entry,
+                    "qty": qty,
+                    "stoploss": stop,
+                    "initial_stop": stop,
+                    "peak_close": entry,
+                    "trailing_pct": signal.trailing_pct,
+                    "use_chandelier": signal.use_chandelier,
+                    "chandelier_atr_mult": signal.chandelier_atr_mult,
+                    "max_hold_days": signal.max_hold_days,
+                    "target": 0,
+                    "strategy_code": strategy_code,
+                    "signal_bar": bar_idx - 1,
+                }
+                pending_entries.pop(symbol, None)
+
         # --- exits ---
         for symbol in list(positions.keys()):
             df = prepared.get(symbol)
@@ -81,8 +153,6 @@ def run_swing_portfolio_backtest(
                     max_hold_days=int(pos.get("max_hold_days") or 60),
                     bar_time=row.get("timestamp", bar_idx),
                 )
-                risk = abs(float(pos["entry_price"]) - float(pos["stoploss"])) or 1.0
-                pnl_r = (float(row["close"]) - float(pos["entry_price"])) / risk
                 if dynamic.get("should_exit") and dynamic.get("confidence_score", 0) >= 95:
                     exit_price = float(row["close"])
                     exit_reason = "ai_dynamic_exit"
@@ -96,6 +166,7 @@ def run_swing_portfolio_backtest(
             pnl = round(gross - entry_cost - exit_cost, 2)
             cash += exit_price * pos["qty"] - exit_cost
             notional = pos["entry_price"] * pos["qty"]
+            hold_days = bar_idx - int(pos.get("entry_idx") or bar_idx)
             trades.append(
                 BacktestTrade(
                     entry_ts=pos["entry_ts"],
@@ -109,8 +180,20 @@ def run_swing_portfolio_backtest(
                     return_pct=round(pnl / notional * 100, 2) if notional else 0.0,
                     stoploss=pos["stoploss"],
                     target=pos.get("target", 0),
+                    exit_reason=str(exit_reason or ""),
                 )
             )
+            attribution.append(
+                {
+                    "symbol": symbol,
+                    "strategy_code": strategy_code,
+                    "exit_reason": exit_reason,
+                    "hold_days": hold_days,
+                    "pnl": pnl,
+                    "signal_bar": pos.get("signal_bar"),
+                }
+            )
+            last_exit_bar[symbol] = bar_idx
             del positions[symbol]
 
         equity = cash + sum(
@@ -120,11 +203,15 @@ def run_swing_portfolio_backtest(
         )
 
         # --- entries (if slots available) ---
-        if len(positions) < max_open_positions:
+        available_slots = max_open_positions - len(positions) - (len(pending_entries) if use_next_day_execution else 0)
+        if available_slots > 0:
             candidates: list[tuple[float, str, object]] = []
             for symbol, df in prepared.items():
-                if symbol in positions or bar_idx >= len(df):
+                if symbol in positions or symbol in pending_entries or bar_idx >= len(df):
                     continue
+                if cooldown_bars > 0 and symbol in last_exit_bar:
+                    if bar_idx - int(last_exit_bar[symbol]) < cooldown_bars:
+                        continue
                 signal = strategy.try_entry(df, bar_idx, in_position=False)
                 if signal:
                     if ai_entry:
@@ -141,9 +228,10 @@ def run_swing_portfolio_backtest(
                             candles=segment,
                             timeframe="1d",
                             rsi=float(row.get("rsi14") or 50),
-                            atr=float(row.get("atr") or 0) or None,
+                            atr=float(row.get("atr14") or 0) or None,
                             vwap=float(row.get("close") or signal.entry),
-                            volume_ratio=float(row.get("volume_ratio") or 1),
+                            volume_ratio=float(row.get("volume") or 1)
+                            / max(float(row.get("vol_avg20") or 1), 1),
                         )
                         if confirmation.get("confidence_score", 100) < 20:
                             continue
@@ -151,9 +239,14 @@ def run_swing_portfolio_backtest(
                     candidates.append((score, symbol, signal))
 
             candidates.sort(key=lambda item: item[0], reverse=True)
-            slots = max_open_positions - len(positions)
 
-            for _, symbol, signal in candidates[:slots]:
+            for _, symbol, signal in candidates[:available_slots]:
+                if use_next_day_execution:
+                    # Queue for next bar open fill
+                    if bar_idx + 1 < len(prepared[symbol]):
+                        pending_entries[symbol] = signal
+                    continue
+
                 df = prepared[symbol]
                 row = df.iloc[bar_idx]
                 entry = round(signal.entry, 2)
@@ -162,7 +255,7 @@ def run_swing_portfolio_backtest(
                 entry_cost = swing_entry_cost(entry, qty)
                 total_outlay = notional + entry_cost
                 if qty <= 0 or total_outlay > cash:
-                    unit_cost = entry * (1 + 0.0005)  # approx entry + leg costs
+                    unit_cost = entry * (1 + 0.0005)
                     affordable = int((cash * 0.99) // unit_cost) if unit_cost > 0 else 0
                     if affordable <= 0:
                         continue
@@ -178,6 +271,7 @@ def run_swing_portfolio_backtest(
                     "entry_price": entry,
                     "qty": qty,
                     "stoploss": signal.stoploss,
+                    "initial_stop": signal.stoploss,
                     "peak_close": entry,
                     "trailing_pct": signal.trailing_pct,
                     "use_chandelier": signal.use_chandelier,
@@ -220,12 +314,22 @@ def run_swing_portfolio_backtest(
                 return_pct=round(pnl / notional * 100, 2) if notional else 0.0,
                 stoploss=pos["stoploss"],
                 target=0,
+                exit_reason="end_flat",
             )
+        )
+        attribution.append(
+            {
+                "symbol": symbol,
+                "strategy_code": strategy_code,
+                "exit_reason": "end_flat",
+                "hold_days": (len(df) - 1) - int(pos.get("entry_idx") or 0),
+                "pnl": pnl,
+            }
         )
     positions.clear()
 
     final_capital = round(cash, 2)
-    return _build_result(
+    result = _build_result(
         initial_capital,
         final_capital,
         equity_curve,
@@ -237,6 +341,80 @@ def run_swing_portfolio_backtest(
         ai_entry=ai_entry,
         ai_exit=ai_exit,
     )
+    result["use_next_day_execution"] = use_next_day_execution
+    result["attribution"] = attribution
+    return result
+
+
+def run_walk_forward_hooks(
+    symbol_frames: dict[str, pd.DataFrame],
+    strategy_code: str,
+    *,
+    train_bars: int = 180,
+    test_bars: int = 60,
+    step_bars: int = 60,
+    initial_capital: float = 100_000.0,
+    risk_pct: float = 0.75,
+    max_open_positions: int = 5,
+) -> dict:
+    """
+    Simple walk-forward split hook (no parameter optimization UI).
+    Returns per-fold IS/OOS summaries for further analysis.
+    """
+    prepared = {s: enrich_swing_frame(df) for s, df in symbol_frames.items() if len(df) >= WARMUP_BARS}
+    if not prepared:
+        return {"folds": [], "note": "insufficient_data"}
+
+    max_len = max(len(df) for df in prepared.values())
+    folds = []
+    start = WARMUP_BARS
+    fold_id = 0
+    while start + train_bars + test_bars <= max_len:
+        train_end = start + train_bars
+        test_end = train_end + test_bars
+        train_frames = {s: df.iloc[:train_end].copy() for s, df in prepared.items() if len(df) >= train_end}
+        test_frames = {s: df.iloc[:test_end].copy() for s, df in prepared.items() if len(df) >= test_end}
+        try:
+            is_res = run_swing_portfolio_backtest(
+                train_frames,
+                strategy_code,
+                initial_capital=initial_capital,
+                risk_pct=risk_pct,
+                max_open_positions=max_open_positions,
+            )
+            oos_res = run_swing_portfolio_backtest(
+                test_frames,
+                strategy_code,
+                initial_capital=initial_capital,
+                risk_pct=risk_pct,
+                max_open_positions=max_open_positions,
+            )
+            folds.append(
+                {
+                    "fold": fold_id,
+                    "train_end": train_end,
+                    "test_end": test_end,
+                    "is_pnl": is_res["total_pnl"],
+                    "is_trades": is_res["total_trades"],
+                    "oos_pnl": oos_res["total_pnl"],
+                    "oos_trades": oos_res["total_trades"],
+                    "oos_win_rate": oos_res["win_rate"],
+                    "oos_max_drawdown": oos_res["max_drawdown"],
+                }
+            )
+        except Exception as exc:
+            folds.append({"fold": fold_id, "error": str(exc)})
+        fold_id += 1
+        start += step_bars
+
+    return {
+        "folds": folds,
+        "train_bars": train_bars,
+        "test_bars": test_bars,
+        "step_bars": step_bars,
+        "note": "Walk-forward hooks only — no claim of profitability without reviewed OOS evidence.",
+    }
+
 
 
 def run_swing_universe_backtest(
@@ -260,13 +438,15 @@ def run_swing_universe_backtest(
 ) -> dict:
     from datetime import datetime, timedelta
 
+    from trading_shared.strategies.swing_desk.session import WARMUP_CALENDAR_DAYS
     from trading_shared.strategies.swing_desk.stock_picker import default_universe, rank_universe
 
     end = datetime.fromisoformat(to_date)
     start = datetime.fromisoformat(from_date)
-    load_from = start
-    if (end - start).days < 420:
-        load_from = end - timedelta(days=420)
+    eval_span = max((end - start).days, int(evaluation_days or 0), 1)
+    # EMA200 warmup is ~210 trading days (~320 calendar). Load warmup + evaluation
+    # so the reported window is not consumed by indicator warm-up.
+    load_from = end - timedelta(days=WARMUP_CALENDAR_DAYS + eval_span)
 
     symbols = universe or default_universe()
     symbol_frames: dict[str, pd.DataFrame] = {}
@@ -317,6 +497,7 @@ def run_swing_universe_backtest(
     if evaluation_days and evaluation_days > 0:
         eval_start = (end - timedelta(days=evaluation_days)).date()
         filtered = _trades_in_window(result["trades"], eval_start, end.date())
+        daily_curve = list(result.get("equity_curve") or [])
         if filtered:
             result = _recompute_from_trades(
                 result,
@@ -327,6 +508,9 @@ def run_swing_universe_backtest(
                 max_open_positions,
                 len(symbol_frames),
             )
+        # Preserve engine daily MTM curve for Sharpe; trade-step curve is not daily.
+        result["daily_equity_curve"] = daily_curve
+        result["equity_frequency"] = "per_trade" if filtered else "daily"
 
     if ranked and top_n:
         pick_map = {row["symbol"]: row for row in ranked[:top_n]}
@@ -474,6 +658,30 @@ def _build_result(
             }
         )
 
+    avg_win = round(sum(t.pnl for t in wins) / len(wins), 2) if wins else 0.0
+    avg_loss = round(sum(t.pnl for t in losses) / len(losses), 2) if losses else 0.0
+    expectancy = round(total_pnl / len(trades), 2) if trades else 0.0
+
+    # Sharpe: only annualize when the curve is approximately daily (>> trade count).
+    # evaluation_days rebuilds a per-trade staircase; treating those steps as daily
+    # returns and multiplying by sqrt(252) inflates Sharpe (e.g. 12+ on 11 trades).
+    n_points = len(equity_curve)
+    per_trade_curve = n_points > 0 and n_points <= max(len(trades) + 2, 3)
+    sharpe_like = 0.0
+    sharpe_annualized = 0.0
+    if n_points > 2:
+        rets = pd.Series(equity_curve).pct_change().dropna()
+        rets = rets.replace([float("inf"), float("-inf")], pd.NA).dropna()
+        std = float(rets.std(ddof=1) or 0) if len(rets) > 1 else 0.0
+        mean_r = float(rets.mean()) if len(rets) else 0.0
+        if std > 0:
+            raw = mean_r / std
+            sharpe_like = round(raw, 4)
+            if not per_trade_curve:
+                sharpe_annualized = round(raw * (252 ** 0.5), 4)
+            else:
+                sharpe_annualized = 0.0
+
     return {
         "initial_capital": initial_capital,
         "final_capital": round(capital, 2),
@@ -484,13 +692,26 @@ def _build_result(
         "max_drawdown": round(max_dd, 2),
         "profit_factor": profit_factor,
         "total_pnl": total_pnl,
-        "avg_trade_pnl": round(total_pnl / len(trades), 2) if trades else 0.0,
+        "avg_trade_pnl": expectancy,
+        "avg_win": avg_win,
+        "avg_loss": avg_loss,
+        "expectancy": expectancy,
+        "sharpe_like": sharpe_annualized if sharpe_annualized else sharpe_like,
+        "sharpe_annualized": sharpe_annualized,
+        "sharpe_period": sharpe_like,
+        "equity_frequency": "per_trade" if per_trade_curve else "daily",
+        "gross_profit": round(gross_profit, 2),
+        "gross_loss": round(gross_loss, 2),
         "strategy_code": strategy_code,
         "strategy_label": strategy_label,
-        "cost_model": "0.03% brokerage + 0.02% slippage per leg + 0.1% STT on sell",
+        "cost_model": (
+            "brokerage 0.03% + slippage 0.02% per leg; STT 0.1% sell; "
+            "exchange ~0.00345%; SEBI 0.0001%; stamp 0.015% buy; GST 18% on brokerage+exchange"
+        ),
         "max_open_positions": max_open_positions,
         "symbols_traded": symbols_traded,
         "picked_stocks": stock_summary[:20],
         "ai_entry": ai_entry,
         "ai_exit": ai_exit,
+        "disclaimer": "Metrics are historical simulation only — not a profitability claim.",
     }

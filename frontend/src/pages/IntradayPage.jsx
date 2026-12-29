@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import { fetchIntradaySignals, fetchIntradayStrategies, fetchIntradayDesk, fetchOrderStatus, scanIntradayPicks } from '../api'
-import AngelOneAccountPanel from '../components/AngelOneAccountPanel'
 import DeskBacktestModule from '../components/DeskBacktestModule'
 import IntradayAutoTradingPanel from '../components/IntradayAutoTradingPanel'
 import IntradayStrategyPanel from '../components/IntradayStrategyPanel'
@@ -115,7 +114,7 @@ export default function IntradayPage() {
           <p className="text-cyan-400 text-xs uppercase tracking-widest">Intraday Desk</p>
           <h2 className="text-3xl font-bold mt-1">Live Intraday Setups</h2>
           <p className="text-slate-400 mt-1">
-            ORB · VWAP trend · EMA+RSI · all positions exit by 3:15 PM IST · auto-refresh every 60s
+            ORB · VWAP trend · all positions exit by 3:15 PM IST · auto-refresh every 60s
           </p>
           {payload.generated_at && (
             <p className="text-xs text-slate-500 mt-2">
@@ -130,7 +129,7 @@ export default function IntradayPage() {
           )}
           {orderStatus && (
             <p className="text-xs mt-2 text-slate-500">
-              Orders use live Angel One · Intraday · Market
+              Orders use live broker · Intraday · Market
             </p>
           )}
         </div>
@@ -150,7 +149,7 @@ export default function IntradayPage() {
         <h3 className="font-semibold mb-3">Top 10 Intraday Picks</h3>
         {signals.length === 0 && !scanning && (
           <p className="text-sm text-slate-500">
-            No intraday setups yet. Click <strong>Scan Top 10 Picks</strong> to fetch Angel One live quotes
+            No intraday setups yet. Click <strong>Scan Top 10 Picks</strong> to fetch live quotes
             and 5m candles for Nifty 50 (takes up to 2 minutes).
             {payload.history_loaded === 0 && payload.generated_at ? (
               <span className="block mt-1 text-amber-400/90">
@@ -161,7 +160,7 @@ export default function IntradayPage() {
         )}
         {scanning && signals.length === 0 && (
           <p className="text-sm text-slate-400">
-            Fetching Angel One live quotes and 5m candles for Nifty 50, then applying intraday filters…
+            Fetching live quotes and 5m candles for Nifty 50, then applying intraday filters…
           </p>
         )}
         {signals.length > 0 && (
@@ -242,8 +241,6 @@ export default function IntradayPage() {
           </table>
         )}
       </section>
-
-      <AngelOneAccountPanel />
 
       <IntradayAutoTradingPanel strategies={strategies} />
 

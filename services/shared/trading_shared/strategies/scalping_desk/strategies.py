@@ -133,6 +133,7 @@ def evaluate_momentum_burst(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """High-confluence momentum scalp — Bank Nifty uses tunable mb_* defaults."""
     if len(df) < 21:
@@ -144,7 +145,9 @@ def evaluate_momentum_burst(
     if not skip_session:
         from trading_shared.strategies.scalping_desk.battle_tested_scalp import in_battle_session
 
-        if not in_battle_session(ts, df=data, instrument_key=instrument_key):
+        if not in_battle_session(
+            ts, df=data, instrument_key=instrument_key, battle_session_enabled=battle_session_enabled
+        ):
             return None
 
     params = params or {}
@@ -287,6 +290,7 @@ def evaluate_vwap_bounce(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """Mean-reversion bounce off VWAP in ranging markets.
 
@@ -294,7 +298,7 @@ def evaluate_vwap_bounce(
     """
     if len(df) < 21:
         return None
-    if not skip_session and not in_trading_session():
+    if not skip_session and not in_trading_session(battle_session_enabled=battle_session_enabled):
         return None
 
     from trading_shared.strategies.scalping_desk.constants import RISK_PROFILES
@@ -427,11 +431,12 @@ def evaluate_trend_follow(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """Pullback entry in a strong trend — ride EMA9."""
     if len(df) < 25:
         return None
-    if not skip_session and not in_trading_session():
+    if not skip_session and not in_trading_session(battle_session_enabled=battle_session_enabled):
         return None
 
     data = df if enriched else enrich_candles(df)
@@ -494,11 +499,12 @@ def evaluate_volume_breakout(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """Breakout on volume spike in high-volatility sessions."""
     if len(df) < 25:
         return None
-    if not skip_session and not in_trading_session():
+    if not skip_session and not in_trading_session(battle_session_enabled=battle_session_enabled):
         return None
 
     data = df if enriched else enrich_candles(df)
@@ -598,6 +604,7 @@ def evaluate_scalp(
     instrument_key: str = "nifty50",
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
+    battle_session_enabled: bool = True,
 ) -> ScalpSignal | None:
     """Backward-compatible alias — uses momentum burst."""
     return evaluate_momentum_burst(
@@ -609,4 +616,5 @@ def evaluate_scalp(
         instrument_key=instrument_key,
         params=params,
         skip_session=skip_session,
+        battle_session_enabled=battle_session_enabled,
     )

@@ -112,6 +112,7 @@ def _run_single_strategy(
     max_lots_per_trade: int = 0,
     option_execution_mode: str = OPTION_EXECUTION_BUY_ONLY,
     ai_entry: bool = False,
+    ai_daily_stop_enabled: bool = True,
 ) -> dict[str, Any]:
     """Replay one SMC strategy on historical 1m candles."""
     if candles.empty or len(candles) < 60:
@@ -255,7 +256,11 @@ def _run_single_strategy(
                 }
                 stop_decision = evaluate_ai_daily_stop(
                     daily_stop_state,
-                    {"capital": capital, "max_trades_per_day": max_trades_per_day},
+                    {
+                        "capital": capital,
+                        "max_trades_per_day": max_trades_per_day,
+                        "ai_daily_stop_enabled": ai_daily_stop_enabled,
+                    },
                     bar_market_ctx,
                 )
                 if stop_decision.get("stop_trading") and not day_stopped.get(day, False):
@@ -423,6 +428,7 @@ def run_single_smc_backtest(
     max_lots_per_trade: int = 0,
     option_execution_mode: str = OPTION_EXECUTION_BUY_ONLY,
     ai_entry: bool = False,
+    ai_daily_stop_enabled: bool = True,
 ) -> dict[str, Any]:
     """Public wrapper — backtest one SMC strategy by internal id."""
     return _run_single_strategy(
@@ -438,6 +444,7 @@ def run_single_smc_backtest(
         max_lots_per_trade=max_lots_per_trade,
         option_execution_mode=option_execution_mode,
         ai_entry=ai_entry,
+        ai_daily_stop_enabled=ai_daily_stop_enabled,
     )
 
 

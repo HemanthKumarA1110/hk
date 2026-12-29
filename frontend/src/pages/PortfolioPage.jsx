@@ -21,7 +21,7 @@ export default function PortfolioPage() {
         <p className="text-blue-400 text-xs uppercase tracking-widest">Portfolio</p>
         <h2 className="text-3xl font-bold mt-1">Positions & Exposure</h2>
         <p className="text-slate-400 mt-1">
-          Live sync from Angel One · status: {portfolio?.status || 'loading'}
+          Live sync from broker · status: {portfolio?.status || 'loading'}
         </p>
       </header>
 

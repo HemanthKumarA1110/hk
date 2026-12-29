@@ -6,6 +6,14 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from trading_shared.strategies.swing_desk.config import (
+    daily_loss_limit_inr,
+    effective_max_positions,
+    regime_allows_entries,
+)
+from trading_shared.strategies.swing_desk.portfolio import equity_with_unrealized
+from trading_shared.strategies.swing_desk.regime import REGIME_NEUTRAL
+
 IST = ZoneInfo("Asia/Kolkata")
 MARKET_OPEN_HOUR = 9
 MARKET_OPEN_MIN = 15
@@ -34,14 +42,26 @@ def can_enter_new_trades() -> bool:
     return open_m <= t < cutoff
 
 
-def guard_status(state: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+def guard_status(
+    state: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    regime: str | None = None,
+    price_lookup: dict[str, float] | None = None,
+) -> dict[str, Any]:
     trades_today = int(state.get("trades_today") or 0)
     daily_pnl = float(state.get("daily_pnl") or 0)
-    max_trades = int(config.get("max_trades_per_day") or 5)
-    max_loss = float(config.get("max_daily_loss_inr") or 5000)
-    max_open = int(config.get("max_open_positions") or 5)
-    open_count = len(state.get("active_positions") or [])
+    max_trades = int(config.get("max_trades_per_day") or 3)
+    capital = float(config.get("capital") or 100_000)
+    positions = list(state.get("active_positions") or [])
+    open_count = len(positions)
     auto_on = bool(config.get("auto_trading_enabled"))
+    regime_name = str(regime or state.get("regime") or REGIME_NEUTRAL)
+    max_open = effective_max_positions(config, regime_name)
+
+    eq_info = equity_with_unrealized(capital, daily_pnl, positions, price_lookup or {})
+    total_pnl = float(eq_info["total_pnl"])
+    loss_limit = daily_loss_limit_inr(config, equity=capital)
 
     alerts: list[str] = []
     can_enter = auto_on and can_enter_new_trades()
@@ -58,19 +78,29 @@ def guard_status(state: dict[str, Any], config: dict[str, Any]) -> dict[str, Any
         alerts.append(f"Max trades per day reached ({max_trades})")
         can_enter = False
     if open_count >= max_open:
-        alerts.append(f"Max open positions reached ({max_open})")
+        alerts.append(f"Max open positions reached ({max_open}) [{regime_name}]")
         can_enter = False
-    if daily_pnl <= -max_loss:
-        alerts.append(f"Daily max loss ₹{max_loss:,.0f} reached")
+    if total_pnl <= -loss_limit:
+        alerts.append(
+            f"Daily max loss {config.get('daily_loss_pct', 2)}% "
+            f"(₹{loss_limit:,.0f} incl. unrealized) reached"
+        )
+        can_enter = False
+    if not regime_allows_entries(config, regime_name):
+        alerts.append(f"Regime {regime_name} blocks new entries")
         can_enter = False
 
     return {
         "can_enter": can_enter,
-        "can_enter_paper": can_enter,
+        "can_enter_paper": False,
         "must_force_exit": False,
         "trades_today": trades_today,
         "open_positions": open_count,
         "max_open_positions": max_open,
         "daily_pnl": round(daily_pnl, 2),
+        "unrealized_pnl": eq_info["unrealized_pnl"],
+        "total_pnl": eq_info["total_pnl"],
+        "equity": eq_info["equity"],
+        "regime": regime_name,
         "alerts": alerts,
     }

@@ -59,9 +59,11 @@ Resources:
           Description: SSH (optional)
       Tags:
         - Key: Name
-          Value: trading-bot-sg
+          Value: !Sub ${AWS::StackName}-sg
         - Key: Project
           Value: trading-bot
+        - Key: Stack
+          Value: !Ref AWS::StackName
 
   TradingInstanceRole:
     Type: AWS::IAM::Role
@@ -141,9 +143,11 @@ Resources:
           echo "trading-bot host ready $(date -u)" >/opt/trading-bot/HOST_READY
       Tags:
         - Key: Name
-          Value: trading-bot
+          Value: !Ref AWS::StackName
         - Key: Project
           Value: trading-bot
+        - Key: Stack
+          Value: !Ref AWS::StackName
 
   TradingElasticIP:
     Type: AWS::EC2::EIP
@@ -151,9 +155,11 @@ Resources:
       Domain: vpc
       Tags:
         - Key: Name
-          Value: trading-bot-eip
+          Value: !Sub ${AWS::StackName}-eip
         - Key: Project
           Value: trading-bot
+        - Key: Stack
+          Value: !Ref AWS::StackName
 
   TradingEIPAssociation:
     Type: AWS::EC2::EIPAssociation

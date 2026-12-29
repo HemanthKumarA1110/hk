@@ -7,6 +7,7 @@ import pandas as pd
 from trading_shared.strategies.data_provider import StrategyDataProvider
 from trading_shared.strategies.scoring import rank_top
 from trading_shared.strategies.swing_desk.catalog import enabled_strategy_codes, merge_strategy_settings
+from trading_shared.strategies.swing_desk.scoring import score_candidate
 from trading_shared.strategies.swing_desk.session import enrich_swing_frame
 from trading_shared.strategies.swing_desk.strategies import get_strategy
 from trading_shared.strategies.types import Confirmation, EngineType, SignalSide, StrategySignalCandidate
@@ -45,7 +46,6 @@ class SwingEngine:
 
             df = enrich_swing_frame(raw)
             idx = len(df) - 1
-            row = df.iloc[idx]
 
             for code in active_codes:
                 strategy = get_strategy(strategy_code=code)
@@ -53,6 +53,7 @@ class SwingEngine:
                 if not signal:
                     continue
 
+                detail = score_candidate(df, code, signal_present=True)
                 risk = signal.entry - signal.stoploss
                 rr = abs(signal.entry * 0.08 / max(risk, 0.01))
                 candidates.append(
@@ -67,14 +68,20 @@ class SwingEngine:
                         targets=[round(signal.entry * 1.08, 2)],
                         trailing_stop=round(signal.stoploss, 2),
                         timeframe="1d",
-                        score=100.0,
-                        confidence=0.85,
+                        score=float(detail["score"]),
+                        confidence=min(0.95, 0.5 + float(detail["score"]) / 200),
                         risk_reward=round(rr, 2),
-                        confirmations=[Confirmation(strategy.id, True, 100, code)],
+                        confirmations=[Confirmation(strategy.id, True, int(detail["score"]), code)],
                         metadata={
                             "strategy_code": code,
                             "max_hold_days": signal.max_hold_days,
                             "long_only": True,
+                            "quality_score": detail["score"],
+                            "score_components": detail.get("components"),
+                            "rs": detail.get("rs"),
+                            "trailing_pct": signal.trailing_pct,
+                            "use_chandelier": signal.use_chandelier,
+                            "chandelier_atr_mult": signal.chandelier_atr_mult,
                         },
                     )
                 )

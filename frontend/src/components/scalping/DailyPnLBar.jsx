@@ -2,7 +2,9 @@
 export default function DailyPnLBar({ summary, guards, dailyStop }) {
   const pnl = summary?.total_pnl ?? 0
   const lossPct = guards?.loss_guard_pct ?? 0
-  const stopped = guards?.ai_daily_stop || dailyStop?.stop_trading || summary?.ai_stopped
+  const stopEnabled = guards?.ai_daily_stop_enabled !== false && dailyStop?.disabled !== true
+  const stopped =
+    stopEnabled && (guards?.ai_daily_stop || dailyStop?.stop_trading || summary?.ai_stopped)
   const stopReason = guards?.ai_daily_stop_reason || dailyStop?.reason
 
   return (
@@ -15,6 +17,12 @@ export default function DailyPnLBar({ summary, guards, dailyStop }) {
         <Metric label="Max Loss Guard" value={`${Math.round(lossPct)}%`} warn={lossPct > 70} />
       </div>
 
+      {!stopEnabled && (
+        <p className="text-xs text-slate-500 mb-3">
+          AI daily stop (2 consecutive wins) is OFF — more trades allowed today.
+        </p>
+      )}
+
       {stopped && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 mb-3 text-sm">
           <p className="text-emerald-400 font-medium">AI ended trading for today</p>
@@ -25,7 +33,7 @@ export default function DailyPnLBar({ summary, guards, dailyStop }) {
         </div>
       )}
 
-      {!stopped && dailyStop?.score > 0 && dailyStop?.score < 72 && (
+      {stopEnabled && !stopped && dailyStop?.score > 0 && dailyStop?.score < 72 && (
         <p className="text-xs text-slate-500 mb-3">
           AI monitoring — {dailyStop.reason} (score {dailyStop.score}/72 to stop)
         </p>
@@ -54,9 +62,9 @@ function Metric({ label, value, positive, warn }) {
   if (positive === false) color = 'text-rose-400'
   if (warn) color = 'text-amber-400'
   return (
-    <div>
+    <div className="min-w-0 overflow-hidden">
       <p className="text-xs text-slate-500 uppercase">{label}</p>
-      <p className={`text-lg font-semibold ${color}`}>{value}</p>
+      <p className={`text-lg font-semibold break-words ${color}`}>{value}</p>
     </div>
   )
 }

@@ -45,8 +45,8 @@ class ScalpingStreamRunner:
         settings = get_settings()
         self.redis_url = redis_url or settings.REDIS_URL
         self.interval_sec = max(
-            0.5,
-            float(interval_sec if interval_sec is not None else getattr(settings, "SCALPING_STREAM_INTERVAL_SEC", 1.0)),
+            0.1,
+            float(interval_sec if interval_sec is not None else getattr(settings, "SCALPING_STREAM_INTERVAL_SEC", 0.25)),
         )
         self._last_eval: dict[str, float] = {}
         self._inflight: set[str] = set()
@@ -133,10 +133,18 @@ class ScalpingStreamRunner:
         if tasks:
             await asyncio.gather(*tasks)
 
-    async def _interval_loop(self) -> None:
+    async def _heartbeat_loop(self) -> None:
+        """Keep Redis heartbeat fresh even while desk evals block on Angel REST."""
         while self._running:
             try:
                 self._write_heartbeat()
+            except Exception:
+                logger.exception("Scalping stream heartbeat write failed")
+            await asyncio.sleep(min(5.0, max(1.0, self.interval_sec)))
+
+    async def _interval_loop(self) -> None:
+        while self._running:
+            try:
                 if self._in_market_session():
                     await self._run_enabled_desks()
             except Exception:
@@ -191,7 +199,7 @@ class ScalpingStreamRunner:
         )
         pubsub = threading.Thread(target=self._pubsub_thread, name="scalping-tick-pubsub", daemon=True)
         pubsub.start()
-        await asyncio.gather(self._interval_loop(), self._tick_loop())
+        await asyncio.gather(self._heartbeat_loop(), self._interval_loop(), self._tick_loop())
 
     def stop(self) -> None:
         self._running = False

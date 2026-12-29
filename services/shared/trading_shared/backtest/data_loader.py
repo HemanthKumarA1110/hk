@@ -1,4 +1,4 @@
-"""Load OHLCV series from Angel One, database cache, or synthetic demo data."""
+"""Load OHLCV series from the active broker, database cache, or synthetic demo data."""
 
 from __future__ import annotations
 
@@ -9,11 +9,10 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from trading_shared.market.candle_window import angel_candle_window
-
+from trading_shared.broker.gateway import BrokerGateway
 from trading_shared.broker.angel_one.schemas import CandleRequest
-from trading_shared.broker.angel_one.session_manager import AngelOneSessionManager
 from trading_shared.config import get_settings
+from trading_shared.market.candle_window import angel_candle_window
 from trading_shared.market.scrip_master import ScripMasterService
 from trading_shared.models import MarketCandle
 
@@ -55,7 +54,12 @@ class BacktestDataLoader:
         for inst in scrip.nifty50_equities():
             if inst.symbol == symbol or inst.symbol.replace("-EQ", "") == clean:
                 return inst.token, inst.symbol
-        return "99926000" if clean == "NIFTY" else "1", symbol
+        # Prefer scrip-master fallbacks; avoid hard-coding Angel-only index tokens
+        if clean == "NIFTY":
+            return "26000", symbol
+        if clean == "BANKNIFTY":
+            return "26009", symbol
+        return "1", symbol
 
     async def load_candles_async(
         self,
@@ -74,31 +78,35 @@ class BacktestDataLoader:
             return db_df, "database"
 
         try:
-            angel_df = await self._load_from_angel_async(user_id, exchange, token, interval, from_date, to_date)
-            if len(angel_df) >= 30:
-                return angel_df, "angel_one"
+            broker_df, broker_id = await self._load_from_broker_async(
+                user_id, exchange, token, symbol, interval, from_date, to_date
+            )
+            if len(broker_df) >= 30:
+                return broker_df, broker_id
         except Exception:
-            logger.exception("Angel One historical fetch failed for %s", symbol)
+            logger.exception("Broker historical fetch failed for %s", symbol)
 
         return self._generate_demo(symbol, interval, from_date, to_date), "demo"
 
-    async def _load_from_angel_async(
+    async def _load_from_broker_async(
         self,
         user_id: int,
         exchange: str,
         token: str,
+        symbol: str,
         interval: str,
         from_date: str,
         to_date: str,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, str]:
         import redis
 
         redis_client = redis.from_url(self.settings.REDIS_URL, decode_responses=True)
-        manager = AngelOneSessionManager(self.db, redis_client)
-        client = await manager.get_client_for_user(user_id)
+        gateway = BrokerGateway(self.db, redis_client)
+        broker_id = gateway.get_active_broker(user_id)
+        client = await gateway.get_client_for_user(user_id)
         window = angel_candle_window(from_date, to_date)
         if window is None:
-            return pd.DataFrame()
+            return pd.DataFrame(), broker_id
         from_str, to_str = window
         response = await client.get_candles(
             CandleRequest(
@@ -107,27 +115,10 @@ class BacktestDataLoader:
                 interval=INTERVAL_MAP.get(interval, "FIVE_MINUTE"),
                 fromdate=from_str,
                 todate=to_str,
-            )
+            ),
+            tradingsymbol=symbol,
         )
-        candles = response.get("data") or []
-        if not candles:
-            return pd.DataFrame()
-
-        records = []
-        for row in candles:
-            if not isinstance(row, (list, tuple)) or len(row) < 6:
-                continue
-            records.append(
-                {
-                    "timestamp": pd.to_datetime(row[0]),
-                    "open": float(row[1]),
-                    "high": float(row[2]),
-                    "low": float(row[3]),
-                    "close": float(row[4]),
-                    "volume": float(row[5]),
-                }
-            )
-        return pd.DataFrame(records)
+        return self._rows_to_frame(response.get("data") or []), broker_id
 
     def load(
         self,
@@ -149,11 +140,13 @@ class BacktestDataLoader:
             return db_df, "database"
 
         try:
-            angel_df = self._load_from_angel(user_id, exchange, token, interval, from_date, to_date)
-            if len(angel_df) >= 30:
-                return angel_df, "angel_one"
+            broker_df, broker_id = self._load_from_broker(
+                user_id, exchange, token, symbol, interval, from_date, to_date
+            )
+            if len(broker_df) >= 30:
+                return broker_df, broker_id
         except Exception:
-            logger.exception("Angel One historical fetch failed for %s", symbol)
+            logger.exception("Broker historical fetch failed for %s", symbol)
 
         return self._generate_demo(symbol, interval, from_date, to_date), "demo"
 
@@ -253,41 +246,49 @@ class BacktestDataLoader:
             return 0
         return added
 
-    def _load_from_angel(
+    def _load_from_broker(
         self,
         user_id: int,
         exchange: str,
         token: str,
+        symbol: str,
         interval: str,
         from_date: str,
         to_date: str,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, str]:
         import redis
 
         redis_client = redis.from_url(self.settings.REDIS_URL, decode_responses=True)
-        manager = AngelOneSessionManager(self.db, redis_client)
+        gateway = BrokerGateway(self.db, redis_client)
 
-        async def fetch() -> dict:
-            client = await manager.get_client_for_user(user_id)
+        async def fetch() -> tuple[dict, str]:
+            broker_id = gateway.get_active_broker(user_id)
+            client = await gateway.get_client_for_user(user_id)
             window = angel_candle_window(from_date, to_date)
             if window is None:
-                return {"data": []}
+                return {"data": []}, broker_id
             from_str, to_str = window
-            return await client.get_candles(
+            response = await client.get_candles(
                 CandleRequest(
                     exchange=exchange,
                     symboltoken=token,
                     interval=INTERVAL_MAP.get(interval, "FIVE_MINUTE"),
                     fromdate=from_str,
                     todate=to_str,
-                )
+                ),
+                tradingsymbol=symbol,
             )
+            return response, broker_id
 
-        response = asyncio.run(fetch())
-        candles = response.get("data") or []
-        if not candles:
-            return pd.DataFrame()
+        response, broker_id = asyncio.run(fetch())
+        return self._rows_to_frame(response.get("data") or []), broker_id
 
+    # Backward-compatible alias
+    def _load_from_angel(self, *args, **kwargs):
+        return self._load_from_broker(*args, **kwargs)[0]
+
+    @staticmethod
+    def _rows_to_frame(candles: list) -> pd.DataFrame:
         records = []
         for row in candles:
             if not isinstance(row, (list, tuple)) or len(row) < 6:

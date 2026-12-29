@@ -349,11 +349,33 @@ def should_exit_index(
             return True, "target_hit"
         if trail_floor_move is not None and put_move > 0 and put_move <= trail_floor_move:
             return True, "trail_stop"
-        if put_move >= stop_pts:
+        # Adverse for a long PE is the index rising (put_move negative).
+        # A downward index move must not be booked as a stop.
+        if put_move <= -stop_pts:
             return True, "stoploss_hit"
     if max_hold and bars_held >= max_hold:
         return True, "time_exit"
     return False, ""
+
+
+# Index stop/target is a few points of spot noise. A live option mark owns those exits.
+_PREMIUM_OWNS_INDEX_REASONS = frozenset({"stoploss_hit", "target_hit", "trail_stop"})
+
+
+def index_exit_respects_premium(
+    index_hit: bool,
+    index_reason: str,
+    option_ltp: float,
+) -> tuple[bool, str]:
+    """Drop an index stop or target when the option premium is available.
+
+    A 7-point Nifty dip must not sell a call whose premium is still above its
+    own stop. The time stop still applies, and a missing premium keeps the
+    index rule as the fallback.
+    """
+    if option_ltp > 0 and index_reason in _PREMIUM_OWNS_INDEX_REASONS:
+        return False, ""
+    return bool(index_hit), index_reason or ""
 
 
 def should_exit(

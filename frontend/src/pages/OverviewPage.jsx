@@ -9,6 +9,7 @@ import MarketLivePanel from '../components/MarketLivePanel'
 import MetricCard from '../components/MetricCard'
 import RiskMeter from '../components/RiskMeter'
 import { formatAvailableMargin } from '../utils/brokerFunds'
+import { brokerLabelFromStatus, connectBrokerCta } from '../utils/brokerLabels'
 import { APP_NAME } from '../config/brand'
 
 export default function OverviewPage() {
@@ -36,6 +37,7 @@ export default function OverviewPage() {
   const margin = formatAvailableMargin(funds, brokerStatus)
   const needsReconnect =
     brokerStatus?.needs_reconnect || margin.text === 'Reconnect broker'
+  const brokerName = brokerLabelFromStatus(brokerStatus)
 
   const refreshBrokerData = ({ status, funds: nextFunds } = {}) => {
     if (status) setBrokerStatus(status)
@@ -50,8 +52,10 @@ export default function OverviewPage() {
     <div>
       <header className="mb-6">
         <p className="text-emerald-400 text-xs uppercase tracking-widest">{APP_NAME}</p>
-        <h2 className="text-3xl font-bold mt-1">Overview</h2>
-        <p className="text-slate-400 mt-1">Live P&L, risk controls, equity curve, and platform health</p>
+        <h2 className="text-2xl sm:text-3xl font-bold mt-1">Overview</h2>
+        <p className="text-slate-400 mt-1 text-sm sm:text-base">
+          Live P&L, risk controls, equity curve, and platform health
+        </p>
       </header>
 
       <IndexQuotesPanel
@@ -61,9 +65,13 @@ export default function OverviewPage() {
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mb-6">
         <MetricCard
-          label="Total P&L"
+          label="Today's P&L"
           value={`₹${Number(summary.total_pnl || 0).toLocaleString('en-IN')}`}
           tone={(summary.total_pnl || 0) >= 0 ? 'good' : 'bad'}
+          sub={
+            summary.pnl_definition ||
+            "Today's realized + unrealized across scalping, intraday, and swing desks"
+          }
         />
         <MetricCard label="Win Rate" value={`${((summary.win_rate || 0) * 100).toFixed(0)}%`} />
         <MetricCard label="AI Approved" value={summary.ai_approved ?? '—'} sub={`${summary.ai_rejected ?? 0} rejected`} />
@@ -71,6 +79,7 @@ export default function OverviewPage() {
           label="Available Margin"
           value={margin.text}
           tone={margin.tone === 'good' ? 'good' : undefined}
+          sub={`${brokerName} available cash (RMS)`}
         />
       </div>
 
@@ -85,19 +94,18 @@ export default function OverviewPage() {
         <BrokerStatus status={brokerStatus} />
         {!brokerStatus?.credentials_configured || editingCredentials ? (
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <h3 className="font-semibold mb-1">
-              {brokerStatus?.credentials_configured ? 'Update Angel One' : 'Connect Angel One'}
-            </h3>
+            <h3 className="font-semibold mb-1">{connectBrokerCta(brokerStatus)}</h3>
             <p className="text-sm text-slate-400 mb-4">
               {brokerStatus?.credentials_configured
                 ? 'Leave fields blank to keep saved secrets. Only enter values you want to change.'
-                : 'Connect Angel One to enable live orders.'}
+                : 'Connect a broker to enable live orders.'}
             </p>
             <BrokerSetupForm
               compact
               showLoginFields={false}
               credentialsConfigured={Boolean(brokerStatus?.credentials_configured)}
               clientCode={brokerStatus?.client_code}
+              initialBroker={brokerStatus?.active_broker || brokerStatus?.broker}
               onCancel={editingCredentials ? () => setEditingCredentials(false) : undefined}
               onSuccess={() => {
                 setEditingCredentials(false)
@@ -109,17 +117,19 @@ export default function OverviewPage() {
           <BrokerReconnectPanel
             mode={!brokerStatus?.connected ? 'connect' : 'reconnect'}
             clientCode={brokerStatus?.client_code}
+            brokerId={brokerStatus?.active_broker || brokerStatus?.broker}
+            brokerName={brokerName}
             onSuccess={refreshBrokerData}
             onChangeCredentials={() => setEditingCredentials(true)}
           />
         ) : (
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
             <h3 className="font-semibold mb-3">Signal Activity</h3>
-            <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3 text-center">
               {['scalping', 'intraday', 'swing'].map((engine) => (
-                <div key={engine} className="rounded-lg bg-slate-950/50 p-3">
-                  <p className="text-xs uppercase text-slate-500">{engine}</p>
-                  <p className="text-2xl font-bold mt-1">{summary.signal_counts?.[engine] ?? 0}</p>
+                <div key={engine} className="rounded-lg bg-slate-950/50 p-2 sm:p-3">
+                  <p className="text-[10px] sm:text-xs uppercase text-slate-500">{engine}</p>
+                  <p className="text-xl sm:text-2xl font-bold mt-1">{summary.signal_counts?.[engine] ?? 0}</p>
                 </div>
               ))}
             </div>
@@ -128,7 +138,7 @@ export default function OverviewPage() {
               className="mt-4 text-sm text-slate-400 hover:text-slate-200 underline"
               onClick={() => setEditingCredentials(true)}
             >
-              Change Angel One credentials
+              Change broker credentials
             </button>
           </section>
         )}

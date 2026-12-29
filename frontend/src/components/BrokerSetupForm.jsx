@@ -1,5 +1,13 @@
-import { useState } from 'react'
-import { connectBroker, fetchBrokerStatus, fetchMe, login, saveBrokerCredentials } from '../api'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  connectBroker,
+  fetchBrokerCatalog,
+  fetchBrokerStatus,
+  fetchMe,
+  login,
+  saveBrokerCredentials,
+  selectBroker,
+} from '../api'
 
 const EMPTY_FORM = {
   username: 'admin',
@@ -8,27 +16,57 @@ const EMPTY_FORM = {
   client_code: '',
   broker_password: '',
   totp_secret: '',
+  mobile_number: '',
 }
 
-function buildCredentialPayload(form, { partial = false } = {}) {
-  const payload = {}
-  const apiKey = form.api_key.trim()
-  const clientCode = form.client_code.trim()
-  const password = form.broker_password
-  const totp = form.totp_secret.replace(/\s/g, '').toUpperCase()
+const FALLBACK_CATALOG = [
+  {
+    id: 'angel_one',
+    label: 'Angel One',
+    fields: [
+      { key: 'api_key', label: 'API key', type: 'password', required: true },
+      { key: 'client_code', label: 'Client code', type: 'text', required: true },
+      { key: 'password', label: 'Broker password / PIN', type: 'password', required: true },
+      { key: 'totp_secret', label: 'TOTP secret', type: 'password', required: true },
+    ],
+  },
+  {
+    id: 'kotak_neo',
+    label: 'Kotak Neo',
+    fields: [
+      { key: 'api_key', label: 'Consumer / access token', type: 'password', required: true },
+      { key: 'client_code', label: 'UCC (client code)', type: 'text', required: true },
+      { key: 'mobile_number', label: 'Mobile number', type: 'text', required: true },
+      { key: 'password', label: 'MPIN', type: 'password', required: true },
+      { key: 'totp_secret', label: 'TOTP secret', type: 'password', required: true },
+    ],
+  },
+]
 
-  if (apiKey) payload.api_key = apiKey
-  if (clientCode) payload.client_code = clientCode
-  if (password) payload.password = password
-  if (totp) payload.totp_secret = totp
+function formKeyForField(fieldKey) {
+  if (fieldKey === 'password') return 'broker_password'
+  return fieldKey
+}
 
+function buildCredentialPayload(form, brokerId, fields, { partial = false } = {}) {
+  const payload = { broker: brokerId }
+  for (const field of fields) {
+    const formKey = formKeyForField(field.key)
+    let value = form[formKey]
+    if (field.key === 'totp_secret') value = String(value || '').replace(/\s/g, '').toUpperCase()
+    else if (typeof value === 'string') value = value.trim()
+    if (value) payload[field.key] = value
+  }
   if (!partial) {
-    return {
-      api_key: apiKey,
-      client_code: clientCode,
-      password,
-      totp_secret: totp,
+    const full = { broker: brokerId }
+    for (const field of fields) {
+      const formKey = formKeyForField(field.key)
+      let value = form[formKey]
+      if (field.key === 'totp_secret') value = String(value || '').replace(/\s/g, '').toUpperCase()
+      else if (typeof value === 'string') value = value.trim()
+      full[field.key] = value || ''
     }
+    return full
   }
   return payload
 }
@@ -40,11 +78,32 @@ export default function BrokerSetupForm({
   compact = false,
   credentialsConfigured = false,
   clientCode = null,
+  initialBroker = 'angel_one',
 }) {
+  const [catalog, setCatalog] = useState(FALLBACK_CATALOG)
+  const [brokerId, setBrokerId] = useState(initialBroker || 'angel_one')
   const [form, setForm] = useState(EMPTY_FORM)
   const [error, setError] = useState('')
   const [brokerStatus, setBrokerStatus] = useState(null)
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    fetchBrokerCatalog()
+      .then((data) => {
+        if (Array.isArray(data?.brokers) && data.brokers.length) setCatalog(data.brokers)
+      })
+      .catch(() => null)
+  }, [])
+
+  useEffect(() => {
+    if (initialBroker) setBrokerId(initialBroker)
+  }, [initialBroker])
+
+  const brokerMeta = useMemo(
+    () => catalog.find((row) => row.id === brokerId) || catalog[0] || FALLBACK_CATALOG[0],
+    [catalog, brokerId],
+  )
+  const fields = brokerMeta?.fields || FALLBACK_CATALOG[0].fields
 
   const onChange = (event) => {
     setForm((prev) => ({ ...prev, [event.target.name]: event.target.value }))
@@ -67,25 +126,28 @@ export default function BrokerSetupForm({
     setBrokerStatus(null)
     try {
       const profile = await ensureLoggedIn()
-      const payload = buildCredentialPayload(form, { partial: credentialsConfigured })
-      if (credentialsConfigured && Object.keys(payload).length === 0) {
+      const payload = buildCredentialPayload(form, brokerId, fields, { partial: credentialsConfigured })
+      const credentialKeys = Object.keys(payload).filter((k) => k !== 'broker')
+      if (credentialsConfigured && credentialKeys.length === 0) {
         setError('Enter at least one field to update, or cancel and use Connect.')
         return
       }
       if (!credentialsConfigured) {
-        if (!payload.api_key || !payload.client_code || !payload.password || !payload.totp_secret) {
-          setError('API key, client code, broker password, and TOTP secret are all required.')
+        const missing = fields.filter((f) => f.required && !payload[f.key])
+        if (missing.length) {
+          setError(`Required: ${missing.map((f) => f.label).join(', ')}`)
           return
         }
       }
       await saveBrokerCredentials(payload)
-      const connectResult = await connectBroker()
+      await selectBroker(brokerId)
+      const connectResult = await connectBroker(brokerId)
       const status = await fetchBrokerStatus()
       const merged = { ...status, ...connectResult }
       setBrokerStatus(merged)
 
       if (!merged.connected) {
-        setError(merged.error || 'Angel One connection failed. Check credentials and TOTP secret.')
+        setError(merged.error || `${brokerMeta.label} connection failed. Check credentials and TOTP secret.`)
         return
       }
 
@@ -113,17 +175,35 @@ export default function BrokerSetupForm({
 
   return (
     <form onSubmit={handleBrokerSetup} className="space-y-3">
+      <label className="block text-sm">
+        Broker
+        <select
+          name="broker"
+          value={brokerId}
+          onChange={(e) => setBrokerId(e.target.value)}
+          className={inputClass}
+        >
+          {catalog.map((row) => (
+            <option key={row.id} value={row.id}>
+              {row.label}
+              {row.supports_live_stream === false ? ' (orders only)' : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+
       {credentialsConfigured && (
         <p className="text-xs text-slate-400 bg-slate-950/60 border border-slate-700/60 rounded-lg px-3 py-2">
-          Updating saved Angel One credentials
-          {clientCode ? ` for ${clientCode}` : ''}. Secrets are never shown — fill only fields you want to change.
+          Updating saved {brokerMeta.label} credentials
+          {clientCode ? ` for ${clientCode}` : ''}. Secrets are never shown — fill only fields you want to
+          change.
         </p>
       )}
 
       {showLoginFields && !localStorage.getItem('access_token') && (
         <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
           Platform login is required first. Your admin username/password below will be used to authenticate
-          the API before saving Angel One credentials.
+          the API before saving broker credentials.
         </p>
       )}
 
@@ -131,12 +211,7 @@ export default function BrokerSetupForm({
         <>
           <label className="block text-sm">
             Platform username
-            <input
-              name="username"
-              value={form.username}
-              onChange={onChange}
-              className={inputClass}
-            />
+            <input name="username" value={form.username} onChange={onChange} className={inputClass} />
           </label>
           <label className="block text-sm">
             Platform password
@@ -151,64 +226,43 @@ export default function BrokerSetupForm({
         </>
       )}
 
-      <label className="block text-sm">
-        API key{keepHint}
-        <input
-          name="api_key"
-          type="password"
-          autoComplete="off"
-          value={form.api_key}
-          onChange={onChange}
-          className={inputClass}
-          required={fieldRequired}
-          minLength={fieldRequired ? 8 : undefined}
-          placeholder={credentialsConfigured ? '•••••••• (unchanged)' : ''}
-        />
-      </label>
-      <label className="block text-sm">
-        Client code{keepHint}
-        <input
-          name="client_code"
-          value={form.client_code}
-          onChange={onChange}
-          className={inputClass}
-          required={fieldRequired}
-          placeholder={credentialsConfigured ? clientCode || 'unchanged' : ''}
-        />
-      </label>
-      <label className="block text-sm">
-        Broker password{keepHint}
-        <input
-          type="password"
-          name="broker_password"
-          autoComplete="new-password"
-          value={form.broker_password}
-          onChange={onChange}
-          className={inputClass}
-          required={fieldRequired}
-          placeholder={credentialsConfigured ? '•••••••• (unchanged)' : ''}
-        />
-      </label>
-      <label className="block text-sm">
-        TOTP secret (Base32 from authenticator QR — not the 6-digit code){keepHint}
-        <input
-          name="totp_secret"
-          type="password"
-          autoComplete="off"
-          value={form.totp_secret}
-          onChange={onChange}
-          className={inputClass}
-          required={fieldRequired}
-          minLength={fieldRequired ? 16 : undefined}
-          placeholder={credentialsConfigured ? '•••••••• (unchanged)' : 'OHW5F5FC...'}
-        />
-      </label>
+      {fields.map((field) => {
+        const name = formKeyForField(field.key)
+        const type = field.type === 'password' ? 'password' : 'text'
+        return (
+          <label key={field.key} className="block text-sm">
+            {field.label}
+            {keepHint}
+            {field.help ? <span className="block text-xs text-slate-500 mt-0.5">{field.help}</span> : null}
+            <input
+              name={name}
+              type={type}
+              autoComplete="off"
+              value={form[name] || ''}
+              onChange={onChange}
+              className={inputClass}
+              required={fieldRequired && field.required}
+              minLength={
+                fieldRequired && field.key === 'api_key'
+                  ? 8
+                  : fieldRequired && field.key === 'totp_secret'
+                    ? 16
+                    : undefined
+              }
+              placeholder={credentialsConfigured ? '•••••••• (unchanged)' : ''}
+            />
+          </label>
+        )
+      })}
 
       {error && <p className="text-rose-400 text-sm">{error}</p>}
       {brokerStatus?.connected && (
         <p className="text-emerald-400 text-sm">
           Connected as {brokerStatus.client_code}
-          {brokerStatus.expires_at ? ` · session until ${new Date(brokerStatus.expires_at).toLocaleString()}` : ''}
+          {brokerStatus.broker ? ` · ${brokerStatus.broker}` : ''}
+          {brokerStatus.expires_at
+            ? ` · session until ${new Date(brokerStatus.expires_at).toLocaleString()}`
+            : ''}
         </p>
       )}
       {brokerStatus && !brokerStatus.connected && brokerStatus.error && (
@@ -221,11 +275,7 @@ export default function BrokerSetupForm({
           disabled={busy}
           className="flex-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold py-2.5 disabled:opacity-50"
         >
-          {busy
-            ? 'Saving…'
-            : credentialsConfigured
-              ? 'Update & Connect'
-              : 'Save & Connect Broker'}
+          {busy ? 'Saving…' : credentialsConfigured ? 'Update & Connect' : 'Save & Connect Broker'}
         </button>
         {onCancel && (
           <button

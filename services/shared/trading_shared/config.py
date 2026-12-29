@@ -65,9 +65,13 @@ class Settings(BaseSettings):
 
     AI_DECISION_THRESHOLD: float = 75.0
 
-    SCALPING_STREAM_INTERVAL_SEC: float = 1.0
+    # Tick-driven eval throttle (lower = faster signal→order). Stream runner floor is 0.1s.
+    SCALPING_STREAM_INTERVAL_SEC: float = 0.25
     SCALPING_BROKER_CASH_REFRESH_SEC: int = 120
     SCALPING_CANDLE_CACHE_SEC: int = 120
+    # Bound Angel REST in the 1s eval loop so getRMS/getPosition cannot freeze stall clocks.
+    SCALPING_ANGEL_HOT_TIMEOUT_SEC: float = 3.0
+    SCALPING_PLACE_ORDER_TIMEOUT_SEC: float = 8.0
     PAPER_QUOTE_REFRESH_SEC: int = 30
 
     ALLOW_PUBLIC_REGISTRATION: bool = True

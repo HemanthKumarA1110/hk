@@ -279,10 +279,23 @@ def stream_status(_: User = Depends(get_current_user)) -> dict:
     cached = bus.get_stream_status()
     if live.get("connected"):
         return live
-    if cached and cached.get("ticks_received", 0) > live.get("ticks_received", 0):
-        cached["connected"] = live.get("connected", False)
-        cached["scanner_running"] = live.get("scanner_running", False)
-        return cached
+    # Prefer the richer of live vs cached when the socket flag is briefly false.
+    if cached and int(cached.get("ticks_received") or 0) >= int(live.get("ticks_received") or 0):
+        merged = {**cached, **{k: v for k, v in live.items() if v is not None}}
+        # Fresh last_tick_at ⇒ treat as connected for UI / desk guards.
+        last_tick = merged.get("last_tick_at") or live.get("last_tick_at")
+        if last_tick and not merged.get("connected"):
+            try:
+                from datetime import datetime, timezone
+
+                ts = datetime.fromisoformat(str(last_tick).replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - ts).total_seconds() <= 15:
+                    merged["connected"] = True
+            except ValueError:
+                pass
+        return merged
     return live
 
 

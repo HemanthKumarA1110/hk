@@ -14,9 +14,30 @@ from trading_shared.schemas.broker import (
     BrokerHoldingsResponse,
     BrokerPositionsResponse,
     BrokerProfileResponse,
+    BrokerReportsResponse,
+    BrokerSelectRequest,
 )
 
 router = APIRouter()
+
+
+@router.get("/catalog")
+def broker_catalog(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    service = BrokerAuthService(db)
+    return service.list_brokers()
+
+
+@router.post("/select", response_model=BrokerConnectionResponse)
+def select_broker(
+    payload: BrokerSelectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    service = BrokerAuthService(db)
+    return service.select_broker(current_user, payload.broker)
 
 
 @router.post("/credentials")
@@ -31,11 +52,12 @@ def save_credentials(
 
 @router.post("/connect", response_model=BrokerConnectionResponse)
 async def connect_broker(
+    broker: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
     service = BrokerAuthService(db)
-    result = await service.connect(current_user)
+    result = await service.connect(current_user, broker=broker)
     status = service.status(current_user)
     return {**status, **result}
 
@@ -101,6 +123,16 @@ async def broker_account_snapshot(
 ) -> dict:
     service = BrokerAuthService(db)
     return await service.account_snapshot(current_user)
+
+
+@router.get("/reports", response_model=BrokerReportsResponse)
+async def broker_reports(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Angel One Reports & Statements — live SmartAPI data where available."""
+    service = BrokerAuthService(db)
+    return await service.reports(current_user)
 
 
 @router.delete("/orders/{order_id}")

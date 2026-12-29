@@ -297,6 +297,7 @@ def enrich_for_strategy(df: pd.DataFrame, strategy_code: str | None = None) -> p
             ema_periods=[9, 21, int(p["ema_period"])],
             vol_lookback=int(p["vol_lookback"]),
             ema_trend_period=int(p["ema_period"]),
+            atr_period=int(p.get("atr_period") or 14),
         )
     if strategy_code == "INTRA-VWAP-ORB":
         from trading_shared.strategies.intraday_desk.intra_vwap_orb_tuning import (
@@ -305,13 +306,32 @@ def enrich_for_strategy(df: pd.DataFrame, strategy_code: str | None = None) -> p
         )
 
         p = merge_intra_vwap_orb_params(None)
+        trail_p = int(p.get("trail_ema_period") or p["ema_fast"])
+        ema_periods = sorted({int(p["ema_fast"]), int(p["ema_slow"]), trail_p, 5, 8, 13})
         return enrich_intraday_frame(
             df,
             or_end=minutes_to_time(int(p["or_end_min"])),
-            ema_periods=[int(p["ema_fast"]), int(p["ema_slow"])],
+            ema_periods=ema_periods,
             vol_lookback=int(p["vol_lookback"]),
             ema_trend_period=int(p["ema_slow"]),
             atr_period=int(p["atr_period"]),
+        )
+    if strategy_code == "INTRA-ORB-VWAP-ADX":
+        from trading_shared.strategies.intraday_desk.intra_orb_vwap_adx_tuning import (
+            merge_intra_orb_vwap_adx_params,
+            minutes_to_time,
+        )
+
+        p = merge_intra_orb_vwap_adx_params(None)
+        ema_periods = sorted({int(p["ema_fast"]), int(p["ema_slow"]), 20, 50})
+        return enrich_intraday_frame(
+            df,
+            or_end=minutes_to_time(int(p["or_end_min"])),
+            ema_periods=ema_periods,
+            vol_lookback=int(p["vol_lookback"]),
+            ema_trend_period=int(p["ema_slow"]),
+            atr_period=int(p["atr_period"]),
+            adx_period=int(p.get("adx_period") or 14),
         )
     return enrich_intraday_frame(df)
 
@@ -337,11 +357,14 @@ COST_MODEL_LABEL = (
 
 
 def position_qty(equity: float, entry: float, stoploss: float, risk_pct: float = 1.0) -> int:
-    if entry <= 0 or entry == stoploss:
+    """Risk-based size from actual stop distance; never exceeds available capital."""
+    if entry <= 0 or entry == stoploss or equity <= 0:
         return 0
     risk_amount = equity * (risk_pct / 100)
     stop_distance = abs(entry - stoploss)
     if stop_distance <= 0:
         return 0
     qty = int(risk_amount // stop_distance)
-    return max(qty, 1)
+    max_affordable = int(equity // entry)
+    qty = min(qty, max_affordable)
+    return max(qty, 0)

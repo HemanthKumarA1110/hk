@@ -92,7 +92,7 @@ export default function BacktestModule({
           <p className="text-cyan-400 text-xs uppercase tracking-widest">Backtesting</p>
           <h3 className="font-semibold">{instrument.toUpperCase()} · Per-Strategy Backtest</h3>
           <p className="text-xs text-slate-500 mt-1">
-            Angel One 1m history · last {MAX_BACKTEST_DAYS} days · Nifty & Bank Nifty use separate SCALP codes
+            Broker 1m history · last {MAX_BACKTEST_DAYS} days · Nifty & Bank Nifty use separate SCALP codes
           </p>
           {deskCapital != null && (
             <p className="text-xs text-amber-300/90 mt-1">
@@ -216,7 +216,7 @@ export default function BacktestModule({
                       : 'index'
                 return (
                   <>
-              Incomplete history — only {result.bars_loaded?.toLocaleString('en-IN')} bars loaded. Re-run after Angel One
+              Incomplete history — only {result.bars_loaded?.toLocaleString('en-IN')} bars loaded. Re-run after broker
               is connected; expect ~30–40 trades on a full 60-day {instrumentLabel} run.
                   </>
                 )
@@ -226,10 +226,10 @@ export default function BacktestModule({
           {result?.data_source && (
             <p className="text-xs text-slate-500">
               Data:{' '}
-              {result.data_source === 'angel_one'
-                ? 'Angel One live history'
+              {result.data_source === 'angel_one' || result.data_source === 'kotak_neo' || result.data_source === 'broker'
+                ? 'Broker live history'
                 : result.data_source === 'database'
-                  ? 'Cached DB (Angel One fetch failed)'
+                  ? 'Cached DB (broker fetch failed)'
                   : result.data_source}
               {result.date_range
                 ? ` · ${result.date_range.from} → ${result.date_range.to}`

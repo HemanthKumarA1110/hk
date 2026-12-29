@@ -92,6 +92,9 @@ def test_intraday_backtest_runs_for_each_strategy():
         assert result["strategy_code"] == code
         assert "total_trades" in result
         assert result["cost_model"]
+    # Research-only ADX still runnable via catalog_entry fallback
+    result = run_intraday_strategy_backtest(df, "INTRA-ORB-VWAP-ADX", "SBIN-EQ", initial_capital=100000)
+    assert result["strategy_code"] == "INTRA-ORB-VWAP-ADX"
 
 
 def test_universe_backtest_auto_picks_and_aggregates():
@@ -146,3 +149,5 @@ def test_intraday_desk_default_config():
     assert cfg["capital"] > 0
     assert "INTRA-ORB" in cfg["intraday_strategy_settings"]
     assert "INTRA-VWAP-ORB" in cfg["intraday_strategy_settings"]
+    assert "INTRA-ORB-VWAP-ADX" not in cfg["intraday_strategy_settings"]
+    assert set(cfg["intraday_strategy_settings"]) == {"INTRA-ORB", "INTRA-VWAP-ORB"}

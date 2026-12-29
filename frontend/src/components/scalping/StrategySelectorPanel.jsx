@@ -80,18 +80,40 @@ export default function StrategySelectorPanel({
   const monitorCount = isManual ? enabledStrategies.length : strategies.length
 
   return (
-    <section className="rounded-xl border border-violet-500/20 bg-violet-500/5 p-4 space-y-3">
-      <div>
+    <section className="rounded-xl border border-violet-500/20 bg-violet-500/5 p-3 sm:p-4 space-y-3 min-w-0 max-w-full overflow-hidden">
+      <div className="min-w-0">
         <p className="text-violet-400 text-xs uppercase tracking-widest">Strategy Catalog</p>
         <h3 className="font-semibold text-lg">All Scalping Strategies</h3>
-        <p className="text-xs text-slate-500 mt-1">
+        <p className="text-xs text-slate-500 mt-1 break-words">
           With AI Auto Trading ON, monitored strategies are scanned every ~1s. The first valid signal places
           the order; the desk manages SL, target, trailing stop, and exit. No new trade until the current one
           is fully closed.
         </p>
       </div>
 
-      <div className="flex gap-2">
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-3">
+        <div className="min-w-0">
+          <p className="text-sm text-slate-200">Battle session</p>
+          <p className="text-xs text-slate-500 break-words">
+            {Boolean(config?.battle_session_enabled ?? true)
+              ? '09:20–10:30 · 13:30–14:45 IST'
+              : '09:20–3:00 PM IST (windows off)'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => update({ battle_session_enabled: !(config?.battle_session_enabled ?? true) })}
+          className={`shrink-0 min-h-[44px] rounded-xl px-4 py-2 text-sm font-semibold ${
+            Boolean(config?.battle_session_enabled ?? true)
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+              : 'bg-slate-800 text-slate-300 border border-slate-600'
+          }`}
+        >
+          {Boolean(config?.battle_session_enabled ?? true) ? 'Enabled' : 'Disabled'}
+        </button>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-2">
         {[
           ['auto', 'Auto (all strategies)'],
           ['manual', 'Manual (selected)'],
@@ -100,7 +122,7 @@ export default function StrategySelectorPanel({
             key={m}
             type="button"
             onClick={() => update({ strategy_mode: m })}
-            className={`flex-1 rounded-lg py-2 text-xs font-medium ${
+            className={`flex-1 min-h-[44px] rounded-lg py-2 px-2 text-xs font-medium ${
               mode === m ? 'bg-violet-500 text-white' : 'border border-slate-700 text-slate-400'
             }`}
           >
@@ -110,13 +132,13 @@ export default function StrategySelectorPanel({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <p className="text-slate-400">
+        <p className="text-slate-400 min-w-0 break-words">
           Monitoring <span className="text-slate-200 font-medium">{monitorCount}</span> strateg
           {monitorCount === 1 ? 'y' : 'ies'}
           {isManual ? ' (your selection)' : ' (full catalog)'}
         </p>
         {isManual && strategies.length > 0 && (
-          <div className="flex gap-2">
+          <div className="flex gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setAllEnabled(true)}
@@ -136,7 +158,7 @@ export default function StrategySelectorPanel({
       </div>
 
       {!isManual && (
-        <p className="text-[11px] text-violet-300/80 bg-violet-500/10 border border-violet-500/20 rounded-lg px-3 py-2">
+        <p className="text-[11px] text-violet-300/80 bg-violet-500/10 border border-violet-500/20 rounded-lg px-3 py-2 break-words">
           Auto mode monitors every strategy below. Switch to Manual to activate only the ones you check.
         </p>
       )}
@@ -146,7 +168,52 @@ export default function StrategySelectorPanel({
         </p>
       )}
 
-      <div className="rounded-xl border border-slate-800 overflow-x-auto">
+      {/* Mobile: stacked cards */}
+      <div className="space-y-2 md:hidden">
+        {strategies.length === 0 && (
+          <p className="p-4 text-center text-slate-500 text-xs">Loading strategies…</p>
+        )}
+        {strategies.map((s) => {
+          const sCfg = settings[s.code] || { enabled: s.enabled, execution_mode: 'live' }
+          const active = selection?.selected_strategy_code === s.code
+          const monitoring = !isManual || Boolean(sCfg.enabled)
+          return (
+            <div
+              key={s.code}
+              className={`rounded-lg border border-slate-800 bg-slate-950/50 p-3 min-w-0 ${
+                active ? 'ring-1 ring-violet-500/40' : ''
+              } ${!monitoring ? 'opacity-50' : ''}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="font-mono text-amber-300 text-xs">{s.code}</p>
+                  <p className="font-medium text-slate-200 text-sm mt-0.5 break-words">{s.label}</p>
+                  <p className="text-slate-500 text-[11px] mt-1 leading-snug break-words">{s.description}</p>
+                  <p className="text-slate-400 text-[11px] mt-1">
+                    {FAMILY_LABELS[s.family] || s.family} · Live
+                  </p>
+                </div>
+                <div className="shrink-0 pt-0.5">
+                  {isManual ? (
+                    <input
+                      type="checkbox"
+                      checked={Boolean(sCfg.enabled)}
+                      onChange={(e) => updateStrategy(s.code, { enabled: e.target.checked })}
+                      className="rounded border-slate-600 h-5 w-5"
+                      aria-label={`Enable ${s.label}`}
+                    />
+                  ) : (
+                    <span className="text-emerald-400/80 text-xs">On</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      {/* Desktop: table */}
+      <div className="hidden md:block rounded-xl border border-slate-800 overflow-x-auto">
         <table className="w-full text-xs min-w-[640px]">
           <thead className="bg-slate-950/60 text-slate-500 uppercase">
             <tr>
@@ -204,25 +271,25 @@ export default function StrategySelectorPanel({
         </table>
       </div>
 
-      <p className="text-xs text-slate-500">
-        Enabled strategies place live Angel One orders when the master AI Auto Trading toggle is ON.
+      <p className="text-xs text-slate-500 break-words">
+        Enabled strategies place live broker orders when the master AI Auto Trading toggle is ON.
       </p>
 
-      <div className="grid grid-cols-2 gap-2 text-xs">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2 min-w-0">
           <p className="text-slate-500">Regime</p>
-          <p className="font-medium text-violet-300 mt-0.5">{REGIME_LABELS[regime] || regime || '—'}</p>
-          {regimeSummary && <p className="text-slate-500 mt-1 leading-snug">{regimeSummary}</p>}
+          <p className="font-medium text-violet-300 mt-0.5 break-words">{REGIME_LABELS[regime] || regime || '—'}</p>
+          {regimeSummary && <p className="text-slate-500 mt-1 leading-snug break-words">{regimeSummary}</p>}
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2">
+        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2 min-w-0">
           <p className="text-slate-500">Volume</p>
           <p className="font-medium mt-0.5">{ctx.volume_ratio != null ? `${ctx.volume_ratio}× avg` : '—'}</p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2">
+        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2 min-w-0">
           <p className="text-slate-500">Direction</p>
           <p className="font-medium mt-0.5 capitalize">{ctx.direction || '—'}</p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2">
+        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2 min-w-0">
           <p className="text-slate-500">PCR</p>
           <p className="font-medium mt-0.5">{ctx.pcr ?? '—'}</p>
         </div>
@@ -289,11 +356,11 @@ export default function StrategySelectorPanel({
         ) : (
           <p className="text-slate-500">Analyse last 5 sessions and suggest parameter tweaks.</p>
         )}
-        <div className="flex gap-2">
+        <div className="flex flex-col sm:flex-row gap-2">
           <button
             type="button"
             onClick={() => onWeeklyTune?.(false)}
-            className="flex-1 rounded-lg border border-slate-700 py-1.5 text-slate-300 hover:bg-slate-800"
+            className="flex-1 min-h-[44px] rounded-lg border border-slate-700 py-1.5 text-slate-300 hover:bg-slate-800"
           >
             Analyse week
           </button>
@@ -301,7 +368,7 @@ export default function StrategySelectorPanel({
             type="button"
             onClick={() => onWeeklyTune?.(true)}
             disabled={!tune?.mode || tune.mode === 'hold'}
-            className="flex-1 rounded-lg bg-cyan-600 py-1.5 text-white disabled:opacity-40"
+            className="flex-1 min-h-[44px] rounded-lg bg-cyan-600 py-1.5 text-white disabled:opacity-40"
           >
             Apply tune
           </button>

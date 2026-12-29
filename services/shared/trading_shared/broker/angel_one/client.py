@@ -421,15 +421,17 @@ class AngelOneClient:
         json_body: dict | None = None,
         authenticated: bool = True,
         retries: int = 2,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         await self.ensure_session()
         url = f"{ROOT_URL}{ROUTES[route_key]}"
         headers = self._base_headers(authenticated=authenticated)
+        http_timeout = max(0.5, float(timeout))
 
         last_error: Exception | None = None
         for attempt in range(retries + 1):
             try:
-                async with httpx.AsyncClient(timeout=30.0) as client:
+                async with httpx.AsyncClient(timeout=http_timeout) as client:
                     if method.upper() == "GET":
                         response = await client.get(url, headers=headers, params=params)
                     else:
@@ -483,8 +485,28 @@ class AngelOneClient:
     async def get_profile(self) -> dict[str, Any]:
         return await self._request("GET", "profile")
 
-    async def get_rms_limits(self) -> dict[str, Any]:
-        return await self._execute_with_session_recovery(self._rms_sync, retries=3)
+    async def get_rms_limits(
+        self,
+        *,
+        retries: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Fetch RMS / available cash.
+
+        Hot-path callers (scalping stream eval) should pass a short ``timeout`` and
+        ``retries=0`` so Angel latency cannot block the desk cycle for tens of seconds.
+        """
+        if timeout is not None:
+            return await self._request(
+                "GET",
+                "rms",
+                retries=0 if retries is None else max(0, int(retries)),
+                timeout=float(timeout),
+            )
+        return await self._execute_with_session_recovery(
+            self._rms_sync,
+            retries=3 if retries is None else max(0, int(retries)),
+        )
 
     def _rms_sync(self) -> dict[str, Any]:
         smart = self._ensure_smart_connect()
@@ -502,24 +524,73 @@ class AngelOneClient:
     async def get_trade_book(self) -> dict[str, Any]:
         return await self._request("GET", "trade_book")
 
-    async def get_positions(self) -> dict[str, Any]:
-        return await self._request("GET", "position")
+    async def get_positions(
+        self,
+        *,
+        retries: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "GET",
+            "position",
+            retries=2 if retries is None else max(0, int(retries)),
+            timeout=30.0 if timeout is None else float(timeout),
+        )
 
     async def get_holdings(self) -> dict[str, Any]:
         return await self._request("GET", "holding")
 
+    async def get_all_holdings(self) -> dict[str, Any]:
+        return await self._request("GET", "all_holding")
+
+    async def estimate_charges(self, orders: list[dict[str, Any]]) -> dict[str, Any]:
+        """Estimate brokerage/taxes for a list of orders (Brokerage Calculator API)."""
+        return await self._request(
+            "POST",
+            "estimate_charges",
+            json_body={"orders": orders},
+        )
+
     async def get_ltp(self, request: LTPRequest) -> dict[str, Any]:
         return await self._request("POST", "ltp", json_body=request.model_dump())
 
-    async def get_candles(self, request: CandleRequest, *, retries: int = 4) -> dict[str, Any]:
-        return await self._request("POST", "candles", json_body=request.model_dump(), retries=retries)
+    async def get_candles(
+        self,
+        request: CandleRequest,
+        *,
+        retries: int = 4,
+        timeout: float | None = None,
+        tradingsymbol: str | None = None,
+    ) -> dict[str, Any]:
+        _ = tradingsymbol  # accepted for BrokerGateway / Kotak parity
+        return await self._request(
+            "POST",
+            "candles",
+            json_body=request.model_dump(),
+            retries=retries,
+            timeout=30.0 if timeout is None else float(timeout),
+        )
 
     async def search_scrip(self, request: SearchScripRequest) -> dict[str, Any]:
         return await self._request("POST", "search_scrip", json_body=request.model_dump())
 
-    async def place_order(self, request: PlaceOrderRequest) -> dict[str, Any]:
+    async def place_order(
+        self,
+        request: PlaceOrderRequest,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._place_order_sync, request)
+        fut = loop.run_in_executor(None, self._place_order_sync, request)
+        if timeout is None:
+            return await fut
+        try:
+            return await asyncio.wait_for(fut, timeout=max(0.5, float(timeout)))
+        except asyncio.TimeoutError as exc:
+            raise AngelOneAPIError(
+                f"Angel One placeOrder timed out after {timeout}s",
+                payload={"error_type": "TimeoutError"},
+            ) from exc
 
     def _place_order_sync(self, request: PlaceOrderRequest) -> dict[str, Any]:
         smart = self._ensure_smart_connect()

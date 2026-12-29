@@ -5,14 +5,56 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-# Nifty 50 ORB — retuned on ~60d Angel One 1m (2026-06-10→08-09).
-# WR-primary: OR 45–80, ~4pt buffer, EMA8/20, RSI CALL 52–66 / PUT 32–46,
-# vol 1.15, ATR momentum 0.25, prior-bar OFF, afternoon cutoff enabled.
+# Nifty 50 ORB — retuned on 6m Angel One 1m (2026-05-25→11-21).
+# WR/PnL promote: OR 55–85, ~3pt buffer, EMA8/20 + slope, RSI CALL 55–70 / PUT 34–46,
+# vol 1.15, ATR momentum 0.35, body≥40%, sep 0.02%, stop 7 / target 14, hold 8.
 ORB_BREAKOUT_NIFTY_DEFAULTS: dict[str, Any] = {
     "orb_minutes": 15,
     "orb_entry_cutoff_min": 14 * 60 + 45,
-    # ~4 index points at Nifty ~24.1k.
+    # ~3 index points at Nifty ~24k.
+    "orb_buffer_pct": 1.25e-4,
+    "orb_buffer_atr_mult": 0.0,
+    "orb_vol_min": 1.15,
+    "orb_use_vol_spike": False,
+    "orb_rsi_call_min": 55,
+    "orb_rsi_call_max": 70,
+    "orb_rsi_put_min": 34,
+    "orb_rsi_put_max": 46,
+    "orb_require_inside_or": False,
+    "orb_prior_mode": "off",
+    "orb_require_two_bar_momentum": True,
+    "orb_momentum_mode": "atr",
+    "orb_momentum_atr_mult": 0.35,
+    "orb_ema_fast": 8,
+    "orb_ema_slow": 20,
+    "orb_min_separation_pct": 0.02,
+    "orb_vol_lookback": 0,
+    "orb_require_rsi_slope": False,
+    "orb_require_ema_slope": True,
+    "orb_ema_slope_bars": 3,
+    "orb_require_close_outside": False,
+    "orb_min_body_pct": 0.4,
+    "orb_require_vwap": False,
+    "orb_max_vwap_dist_atr": 0.0,
+    "orb_max_vwap_extension_pct": 0.0,
+    "orb_or_range_min": 55.0,
+    "orb_or_range_max": 85.0,
+    "orb_or_range_atr_min": 0.0,
+    "orb_or_range_atr_max": 0.0,
+    "orb_stop_pts": 7.0,
+    "orb_target_pts": 14.0,
+    "orb_stop_atr_mult": 0.0,
+    "orb_target_sl_mult": 0.0,
+    "orb_max_hold_bars": 8,
+    "orb_skip_wide_or": True,
+}
+
+# Pre-v28 baseline (45–80 / 4pt / mom 0.25 / hold 10) kept for A/B scripts.
+ORB_BREAKOUT_NIFTY_V1: dict[str, Any] = {
+    "orb_minutes": 15,
+    "orb_entry_cutoff_min": 14 * 60 + 45,
     "orb_buffer_pct": 1.66e-4,
+    "orb_buffer_atr_mult": 0.0,
     "orb_vol_min": 1.15,
     "orb_use_vol_spike": False,
     "orb_rsi_call_min": 52,
@@ -29,17 +71,29 @@ ORB_BREAKOUT_NIFTY_DEFAULTS: dict[str, Any] = {
     "orb_min_separation_pct": 0.0,
     "orb_vol_lookback": 0,
     "orb_require_rsi_slope": False,
+    "orb_require_ema_slope": False,
+    "orb_ema_slope_bars": 3,
+    "orb_require_close_outside": False,
     "orb_min_body_pct": 0.0,
     "orb_require_vwap": False,
+    "orb_max_vwap_dist_atr": 0.0,
+    "orb_max_vwap_extension_pct": 0.0,
     "orb_or_range_min": 45.0,
     "orb_or_range_max": 80.0,
+    "orb_or_range_atr_min": 0.0,
+    "orb_or_range_atr_max": 0.0,
     "orb_stop_pts": 6.0,
     "orb_target_pts": 12.0,
+    "orb_stop_atr_mult": 0.0,
+    "orb_target_sl_mult": 0.0,
     "orb_max_hold_bars": 10,
     "orb_skip_wide_or": True,
 }
 
-# Pre-tune baseline (A/B): OR 40–80, ~2pt buffer, prior close-inside, morning cutoff.
+# Alias — live defaults are the promoted WR/PnL set.
+ORB_BREAKOUT_NIFTY_V2: dict[str, Any] = dict(ORB_BREAKOUT_NIFTY_DEFAULTS)
+
+# Older pre-v21 baseline (A/B): OR 40–80, ~2pt buffer, prior close-inside, morning cutoff.
 ORB_BREAKOUT_NIFTY_LEGACY: dict[str, Any] = {
     "orb_minutes": 15,
     "orb_entry_cutoff_min": 10 * 60 + 30,

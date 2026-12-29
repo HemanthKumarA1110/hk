@@ -46,7 +46,7 @@ else
   umask 077
   echo -n "$DB_PASS" > "$DB_PASS_FILE"
 fi
-DB_URL="postgresql://trader:${DB_PASS}@postgres:5432/trading"
+DB_URL="postgresql+psycopg2://trader:${DB_PASS}@postgres:5432/trading"
 grep -q '^POSTGRES_PASSWORD=' .env && sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${DB_PASS}/" .env || echo "POSTGRES_PASSWORD=${DB_PASS}" >> .env
 grep -q '^DATABASE_URL=' .env && sed -i "s|^DATABASE_URL=.*|DATABASE_URL=${DB_URL}|" .env || echo "DATABASE_URL=${DB_URL}" >> .env
 

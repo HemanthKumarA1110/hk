@@ -9,10 +9,12 @@ function loadEnabled(strategies) {
   } catch {
     /* ignore */
   }
-  return Object.fromEntries((strategies || []).map((s) => [s.code, true]))
+  return Object.fromEntries(
+    (strategies || []).map((s) => [s.code, s.live_default_enabled !== false]),
+  )
 }
 
-/** Toggleable list of intraday desk strategies (ORB, VWAP, EMA+RSI). */
+/** Toggleable list of intraday desk strategies (ORB, VWAP-ORB). */
 export default function IntradayStrategyPanel({ strategies = [], compact = false }) {
   const [enabled, setEnabled] = useState(() => loadEnabled(strategies))
 
@@ -20,7 +22,9 @@ export default function IntradayStrategyPanel({ strategies = [], compact = false
     setEnabled((prev) => {
       const next = { ...prev }
       for (const s of strategies) {
-        if (next[s.code] === undefined) next[s.code] = true
+        if (next[s.code] === undefined) {
+          next[s.code] = s.live_default_enabled !== false
+        }
       }
       return next
     })

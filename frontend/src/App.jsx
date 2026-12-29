@@ -5,17 +5,19 @@ import { AuthProvider, useAuth } from './context/AuthContext'
 import AppLayout from './layout/AppLayout'
 import LoginPage from './components/LoginPage'
 import OverviewPage from './pages/OverviewPage'
-import ScalpingPage from './pages/ScalpingPage'
 import NiftyScalpingPage from './pages/NiftyScalping'
 import BankNiftyScalpingPage from './pages/BankNiftyScalping'
 import IntradayPage from './pages/IntradayPage'
 import SwingPage from './pages/SwingPage'
 import PortfolioPage from './pages/PortfolioPage'
 import LiveTradingPage from './pages/LiveTradingPage'
+import OrdersPage from './pages/OrdersPage'
 import StrategyPage from './pages/StrategyPage'
+import HedgeDeskPage from './pages/HedgeDeskPage'
 import BacktestPage from './pages/BacktestPage'
 import BacktestResultsPage from './pages/BacktestResultsPage'
 import NotepadPage from './pages/NotepadPage'
+import StockMonitorPage from './pages/StockMonitorPage'
 import JournalPage from './pages/JournalPage'
 import AlertsPage from './pages/AlertsPage'
 import AIPage from './pages/AIPage'
@@ -43,18 +45,20 @@ function AppShell() {
       <Routes>
         <Route element={<AppLayout />}>
           <Route index element={<OverviewPage />} />
-          <Route path="scalping" element={<ScalpingPage />} />
           <Route path="scalping/nifty50" element={<NiftyScalpingPage />} />
           <Route path="scalping/banknifty" element={<BankNiftyScalpingPage />} />
           <Route path="intraday" element={<IntradayPage />} />
           <Route path="swing" element={<SwingPage />} />
           <Route path="portfolio" element={<PortfolioPage />} />
           <Route path="live" element={<LiveTradingPage />} />
+          <Route path="orders" element={<OrdersPage />} />
           <Route path="strategy" element={<StrategyPage />} />
+          <Route path="hedge" element={<HedgeDeskPage />} />
           <Route path="backtest" element={<BacktestPage />} />
           <Route path="backtest/results" element={<BacktestResultsPage />} />
           <Route path="journal" element={<JournalPage />} />
           <Route path="alerts" element={<AlertsPage />} />
+          <Route path="monitor" element={<StockMonitorPage />} />
           <Route path="ai" element={<AIPage />} />
           <Route path="notepad" element={<NotepadPage />} />
           <Route path="account" element={<AccountPage />} />

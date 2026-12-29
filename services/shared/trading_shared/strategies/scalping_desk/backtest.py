@@ -94,6 +94,7 @@ def run_strategy_backtest(
     capital_utilization_pct: float = 0.95,
     max_lots_per_trade: int = 0,
     option_execution_mode: str = OPTION_EXECUTION_BUY_ONLY,
+    ai_daily_stop_enabled: bool = True,
 ) -> dict[str, Any]:
     """Backtest one catalog strategy by its stable code."""
     entry = catalog_entry(strategy_code)
@@ -129,6 +130,10 @@ def run_strategy_backtest(
         merged = merge_orb_params(bt_params, "nifty50")
         # Drop stale blocking filters from older saved desk configs (pre-v21 retune).
         # Prior-inside + morning-only cutoff collapses the strategy to ~1 trade.
+        # Never wipe explicit ATR-scaled / V2 configs.
+        atr_mode = float(merged.get("orb_stop_atr_mult") or 0) > 0 or float(
+            merged.get("orb_or_range_atr_min") or 0
+        ) > 0
         prior = str(merged.get("orb_prior_mode") or "").lower().strip()
         require_inside = bool(merged.get("orb_require_inside_or", False)) or prior in (
             "close_inside",
@@ -138,15 +143,9 @@ def run_strategy_backtest(
             "close",
         )
         morning_only = int(merged.get("orb_entry_cutoff_min") or 0) <= (10 * 60 + 30)
-        if require_inside or morning_only:
+        if not atr_mode and (require_inside or morning_only):
             merged = dict(ORB_BREAKOUT_NIFTY_DEFAULTS)
         bt_params = {**bt_params, "orb_breakout": merged}
-
-    if strategy_code == "SCALP-AD-005" and instrument_key == "banknifty":
-        from trading_shared.strategies.scalping_desk.momentum_burst_tuning import merge_momentum_burst_params
-
-        merged = merge_momentum_burst_params(bt_params)
-        bt_params = {**bt_params, "momentum_burst": merged}
 
     if strategy_code == "SCALP-AD-006" and instrument_key == "banknifty":
         from trading_shared.strategies.scalping_desk.vwap_bounce_tuning import merge_vwap_bounce_params
@@ -159,11 +158,6 @@ def run_strategy_backtest(
 
         merged = merge_vwap_bounce_params(bt_params, "nifty50")
         bt_params = {**bt_params, "vwap_bounce": merged}
-
-    if strategy_code == "SCALP-SMC-006" and instrument_key == "banknifty":
-        from trading_shared.strategies.scalping_desk.smc_orb_fvg_tuning import merge_smc_orb_fvg_params
-
-        bt_params = merge_smc_orb_fvg_params(bt_params, "banknifty")
 
     if strategy_code == "SCALP-SMC-003" and instrument_key == "nifty50":
         from trading_shared.strategies.scalping_desk.smc_orb_fvg_tuning import merge_smc_orb_fvg_params
@@ -188,6 +182,7 @@ def run_strategy_backtest(
             max_lots_per_trade=max_lots_per_trade,
             option_execution_mode=option_execution_mode,
             ai_entry=ai_entry,
+            ai_daily_stop_enabled=ai_daily_stop_enabled,
         )
     else:
         result = run_backtest(
@@ -205,6 +200,7 @@ def run_strategy_backtest(
             ai_exit=ai_exit,
             capital_utilization_pct=capital_utilization_pct,
             option_execution_mode=option_execution_mode,
+            ai_daily_stop_enabled=ai_daily_stop_enabled,
         )
 
     result["strategy_code"] = strategy_code
@@ -239,6 +235,7 @@ def run_backtest(
     capital_utilization_pct: float = 0.95,
     max_lots_per_trade: int = 0,
     option_execution_mode: str = OPTION_EXECUTION_BUY_ONLY,
+    ai_daily_stop_enabled: bool = True,
 ) -> dict[str, Any]:
     """
     Replay scalping rules on historical OHLCV candles.
@@ -358,7 +355,11 @@ def run_backtest(
                 }
                 stop_decision = evaluate_ai_daily_stop(
                     pseudo_state,
-                    {"capital": capital, "max_trades_per_day": max_trades_per_day},
+                    {
+                        "capital": capital,
+                        "max_trades_per_day": max_trades_per_day,
+                        "ai_daily_stop_enabled": ai_daily_stop_enabled,
+                    },
                     exit_ctx,
                 )
                 if stop_decision.get("stop_trading"):

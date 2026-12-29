@@ -9,7 +9,9 @@ function loadEnabled(strategies) {
   } catch {
     /* ignore */
   }
-  return Object.fromEntries((strategies || []).map((s) => [s.code, true]))
+  return Object.fromEntries(
+    (strategies || []).map((s) => [s.code, s.live_default_enabled !== false]),
+  )
 }
 
 /** Toggleable list of swing desk strategies (long-only). */
@@ -20,7 +22,9 @@ export default function SwingStrategyPanel({ strategies = [], compact = false })
     setEnabled((prev) => {
       const next = { ...prev }
       for (const s of strategies) {
-        if (next[s.code] === undefined) next[s.code] = true
+        if (next[s.code] === undefined) {
+          next[s.code] = s.live_default_enabled !== false
+        }
       }
       return next
     })

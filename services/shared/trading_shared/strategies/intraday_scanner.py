@@ -12,9 +12,8 @@ import redis
 from sqlalchemy.orm import Session
 
 from trading_shared.backtest.data_loader import INTERVAL_MAP, BacktestDataLoader
-from trading_shared.broker.angel_one.exceptions import AngelOneAuthError
+from trading_shared.broker.gateway import BrokerAuthError, BrokerGateway
 from trading_shared.broker.angel_one.schemas import CandleRequest, LTPRequest
-from trading_shared.broker.angel_one.session_manager import AngelOneSessionManager
 from trading_shared.config import get_settings
 from trading_shared.market.index_quotes import extract_ltp_from_response
 from trading_shared.market.redis_bus import MarketRedisBus
@@ -34,8 +33,8 @@ SCAN_HIT_MIN_SCORE = 10.0
 CANDLE_MIN_BARS = 10
 
 
-class AngelOneIntradayDataProvider(StrategyDataProvider):
-    """Hydrate Redis ticks and intraday frames from Angel One when the websocket cache is empty."""
+class BrokerIntradayDataProvider(StrategyDataProvider):
+    """Hydrate Redis ticks and intrad frames from the active broker when the websocket cache is empty."""
 
     def __init__(
         self,
@@ -54,8 +53,8 @@ class AngelOneIntradayDataProvider(StrategyDataProvider):
 
     async def prepare(self) -> None:
         redis_client = redis.from_url(get_settings().REDIS_URL, decode_responses=True)
-        manager = AngelOneSessionManager(self.db, redis_client)
-        self._client = await manager.get_client_for_user(self.user_id)
+        gateway = BrokerGateway(self.db, redis_client)
+        self._client = await gateway.get_client_for_user(self.user_id)
 
         equities = self.scrip_service.nifty50_equities()
         sem = asyncio.Semaphore(6)
@@ -111,13 +110,14 @@ class AngelOneIntradayDataProvider(StrategyDataProvider):
                     interval=INTERVAL_MAP.get("5m", "FIVE_MINUTE"),
                     fromdate=f"{from_date} 09:15",
                     todate=f"{to_date} 15:30",
-                )
+                ),
+                tradingsymbol=inst.symbol,
             )
             df = _parse_candle_response(response, inst.symbol)
             if len(df) >= CANDLE_MIN_BARS:
                 return df.tail(60).reset_index(drop=True)
         except Exception:
-            logger.debug("Angel One 5m candle fetch failed for %s", inst.symbol)
+            logger.debug("Broker 5m candle fetch failed for %s", inst.symbol)
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
 
     def _load_from_db(self, token: str, interval: str) -> pd.DataFrame:
@@ -191,6 +191,10 @@ class AngelOneIntradayDataProvider(StrategyDataProvider):
         return df
 
 
+# Backward-compatible alias
+AngelOneIntradayDataProvider = BrokerIntradayDataProvider
+
+
 def _parse_candle_response(response: dict, symbol: str) -> pd.DataFrame:
     candles = response.get("data") or []
     records = []
@@ -216,7 +220,7 @@ def _parse_candle_response(response: dict, symbol: str) -> pd.DataFrame:
 
 def _signals_from_scan_hits(
     scan_hits: list[dict],
-    provider: AngelOneIntradayDataProvider,
+    provider: BrokerIntradayDataProvider,
     limit: int,
     exclude: set[str] | None = None,
 ) -> list[StrategySignalCandidate]:
@@ -333,10 +337,10 @@ def run_intraday_scan(db: Session, user_id: int, limit: int = 10) -> dict[str, o
     redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
     scrip = ScripMasterService(redis_client)
     if not scrip.ensure_loaded():
-        raise AngelOneAuthError("Scrip master not loaded. Connect broker and retry.")
+        raise BrokerAuthError("Scrip master not loaded. Connect broker and retry.")
 
     bus = MarketRedisBus(settings.REDIS_URL)
-    provider = AngelOneIntradayDataProvider(bus, scrip, db, user_id)
+    provider = BrokerIntradayDataProvider(bus, scrip, db, user_id)
 
     async def execute() -> tuple[list[StrategySignalCandidate], int, list]:
         await provider.prepare()
@@ -357,11 +361,11 @@ def run_intraday_scan(db: Session, user_id: int, limit: int = 10) -> dict[str, o
 
     try:
         signals, quotes_bootstrapped, scan_hits = asyncio.run(execute())
-    except AngelOneAuthError:
+    except BrokerAuthError:
         raise
     except Exception as exc:
-        logger.exception("Angel One intraday scan failed user_id=%s", user_id)
-        raise AngelOneAuthError(f"Intraday scan failed: {exc}") from exc
+        logger.exception("Intraday scan failed user_id=%s", user_id)
+        raise BrokerAuthError(f"Intraday scan failed: {exc}") from exc
 
     generated_at = datetime.now(timezone.utc).isoformat()
     signal_dicts = [signal.to_dict() for signal in signals]

@@ -3,7 +3,7 @@ import { fetchStreamStatus } from '../api'
 import { wsMarketUrl } from '../services/angelOneApi'
 
 /**
- * Subscribe to market-data gateway WebSocket (proxied Angel One ticks).
+ * Subscribe to market-data gateway WebSocket (proxied broker ticks).
  * Does not start the Live Market Engine — turn that ON from Overview when needed.
  * @param {(tick: object) => void} [onTick]
  */

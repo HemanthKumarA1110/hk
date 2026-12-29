@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { fetchStreamStatus } from '../api'
 
-/** Poll Angel One market stream status for live tick age. */
+/** Poll broker market stream status for live tick age. */
 export function useMarketStreamStatus(intervalMs = 3000) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')

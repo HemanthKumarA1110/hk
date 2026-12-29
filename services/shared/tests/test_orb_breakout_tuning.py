@@ -20,8 +20,10 @@ def test_merge_orb_params_nested():
 def test_merge_orb_params_nifty():
     merged = merge_orb_params(None, "nifty50")
     assert merged["orb_or_range_min"] == ORB_BREAKOUT_NIFTY_DEFAULTS["orb_or_range_min"]
-    assert merged["orb_or_range_max"] == 80.0
-    assert merged["orb_stop_pts"] == 6.0
+    assert merged["orb_or_range_max"] == 85.0
+    assert merged["orb_stop_pts"] == 7.0
+    assert merged["orb_require_ema_slope"] is True
+    assert merged["orb_momentum_atr_mult"] == 0.35
 
 
 def test_candidate_grid_includes_legacy_and_tuned():

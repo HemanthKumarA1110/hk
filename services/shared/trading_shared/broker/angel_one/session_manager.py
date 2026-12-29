@@ -55,7 +55,11 @@ class AngelOneSessionManager:
     def get_broker_credential(self, user_id: int) -> BrokerCredential | None:
         return (
             self.db.query(BrokerCredential)
-            .filter(BrokerCredential.user_id == user_id, BrokerCredential.is_active.is_(True))
+            .filter(
+                BrokerCredential.user_id == user_id,
+                BrokerCredential.broker_name == "angel_one",
+                BrokerCredential.is_active.is_(True),
+            )
             .first()
         )
 
@@ -280,6 +284,10 @@ class AngelOneSessionManager:
         elif self.settings.ANGEL_API_KEY:
             system_blob["api_key"] = self.settings.ANGEL_API_KEY
         self.redis.setex("angel_one:system:session", 3600 * 8, json.dumps(system_blob))
+        from trading_shared.market.scrip_master import REDIS_STREAM_BROKER_KEY, REDIS_STREAM_RESTART_KEY
+
+        self.redis.set(REDIS_STREAM_BROKER_KEY, "angel_one")
+        self.redis.set(REDIS_STREAM_RESTART_KEY, "1")
 
     def mark_session_stale(self, user_id: int, reason: str = "") -> None:
         key = f"{self.SESSION_STALE_PREFIX}{user_id}"

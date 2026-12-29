@@ -60,6 +60,9 @@ class RiskEngine:
             self.state.daily_pnl = 0.0
             self.state.daily_loss = 0.0
             self.state.trade_count = 0
+            # MIS scalping: leftover BUY exposure from a prior day (Angel-closed
+            # without a local SELL) must not permanently hit the allocation cap.
+            self.state.exposure = 0.0
             if not self.state.trading_halted or "daily" in self.state.halt_reason.lower():
                 self.state.trading_halted = False
                 self.state.halt_reason = ""

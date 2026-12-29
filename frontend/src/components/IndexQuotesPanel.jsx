@@ -49,7 +49,7 @@ export default function IndexQuotesPanel({ brokerConnected = false, sessionValid
     return (
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 mb-6">
         <h3 className="font-semibold mb-1">Index Spot</h3>
-        <p className="text-sm text-slate-400">Connect Angel One to see live Nifty 50 and Bank Nifty prices.</p>
+        <p className="text-sm text-slate-400">Connect a broker to see live Nifty 50 and Bank Nifty prices.</p>
       </section>
     )
   }
@@ -89,7 +89,7 @@ export default function IndexQuotesPanel({ brokerConnected = false, sessionValid
           return (
             <div key={key} className="rounded-lg border border-slate-800 bg-slate-950/50 p-4">
               <p className="text-xs uppercase tracking-widest text-slate-500">{title}</p>
-              <p className="text-3xl font-bold font-mono mt-2">₹{formatPrice(quote.ltp)}</p>
+          <p className="text-2xl sm:text-3xl font-bold font-mono mt-2">₹{formatPrice(quote.ltp)}</p>
               {changeText ? <p className={`text-sm mt-2 ${tone}`}>{changeText}</p> : null}
               <div className="grid grid-cols-3 gap-2 mt-3 text-xs text-slate-400">
                 <div>

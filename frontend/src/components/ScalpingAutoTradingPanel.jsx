@@ -125,7 +125,7 @@ export default function ScalpingAutoTradingPanel({ instrument = 'nifty50' }) {
             <p className="text-amber-400 text-xs uppercase tracking-widest">Scalping · {meta.underlying}</p>
             <h3 className="font-semibold text-lg mt-1">{meta.label}</h3>
             <p className="text-xs text-slate-500 mt-1">
-              Index options · AI adaptive entries · live Angel One · live stream ~1s
+              Index options · AI adaptive entries · live broker · live stream ~1s
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -176,14 +176,28 @@ export default function ScalpingAutoTradingPanel({ instrument = 'nifty50' }) {
             />
           </label>
           <label className="block text-sm">
-            <span className="text-slate-400">Max trades / day</span>
+            <span className="text-slate-400">Max trades / day (0 = unlimited)</span>
             <input
               type="number"
-              min={1}
+              min={0}
               value={cfg.max_trades_per_day ?? 3}
               onChange={(e) => updateDraft('max_trades_per_day', Number(e.target.value))}
               className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
             />
+          </label>
+          <label className="flex items-start gap-2 text-sm cursor-pointer rounded-lg border border-slate-800 bg-slate-950/40 p-3 md:col-span-2">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.ai_daily_stop_enabled ?? true)}
+              onChange={(e) => updateDraft('ai_daily_stop_enabled', e.target.checked)}
+              className="mt-0.5 rounded border-slate-600"
+            />
+            <span>
+              <span className="text-slate-200">AI daily stop (2 consecutive wins)</span>
+              <span className="block text-xs text-slate-500 mt-0.5">
+                Off = keep trading after win streaks (other limits still apply).
+              </span>
+            </span>
           </label>
           <label className="block text-sm">
             <span className="text-slate-400">Max loss / day (₹)</span>
@@ -264,7 +278,7 @@ export default function ScalpingAutoTradingPanel({ instrument = 'nifty50' }) {
           <div className="max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6">
             <h3 className="text-lg font-semibold text-amber-300">Enable {meta.underlying} scalping?</h3>
             <p className="text-sm text-slate-400 mt-3">
-              Places live Angel One orders when AI confidence passes filters.
+              Places live broker orders when AI confidence passes filters.
               Review capital and max loss before enabling.
             </p>
             <div className="flex gap-3 mt-6">

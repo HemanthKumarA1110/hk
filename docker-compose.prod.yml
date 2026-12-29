@@ -105,7 +105,7 @@ services:
     # 512M OOMs on import + Angel client + desk eval (exit 137); keep headroom vs celery-worker.
     environment:
       <<: *prod-env
-      SCALPING_STREAM_INTERVAL_SEC: "1.0"
+      SCALPING_STREAM_INTERVAL_SEC: "0.15"
     deploy:
       resources:
         limits:

@@ -17,6 +17,7 @@ class IntradaySignal:
     trailing_pct: float | None = None
     strategy_id: str = ""
     strategy_code: str = ""
+    context: dict | None = None
 
 
 class IntradayStrategy(ABC):

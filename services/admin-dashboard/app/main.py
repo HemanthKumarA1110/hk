@@ -18,9 +18,9 @@ router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 @router.get("/overview")
 def overview(
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    return AdminOverviewAggregator(db).overview()
+    return AdminOverviewAggregator(db).overview(current_user.id)
 
 
 @router.get("/equity-curve")

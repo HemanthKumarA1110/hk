@@ -5,8 +5,11 @@ from trading_shared.strategies.scalping_desk.capital_utilization import compute_
 from trading_shared.strategies.scalping_desk.entry_guard import (
     entry_cooldown_active,
     entry_lock_key,
+    option_strike_key,
+    range_bound_same_strike_blocked,
     release_lock,
     set_entry_cooldown,
+    set_same_strike_cooldown,
     try_acquire_lock,
 )
 from trading_shared.strategies.scalping_desk.service import _entered_this_cycle
@@ -58,24 +61,74 @@ def test_cap_qty_and_max_lots_for_freeze():
 
 
 def test_utilization_lots_uses_full_capital_and_splits_freeze():
+    from trading_shared.strategies.scalping_desk.constants import (
+        DEFAULT_MAX_LOTS_PER_TRADE,
+        HARD_MAX_LOTS_PER_TRADE,
+    )
+
     sized = compute_utilization_lots(
         "banknifty",
         deployable_capital=100_000,
-        option_premium=4.65,
+        option_premium=11.1,
         config={"max_trades_per_day": 5, "max_lots_per_trade": 0},
         state={"trades_today": 0, "daily_pnl": 0, "session_start_capital": 100_000, "active_trades": []},
     )
     assert sized["action"] == "TRADE"
-    expected = int((100_000 * 0.97) // (4.65 * 30))
-    assert sized["lots"] == expected
-    assert sized["lots"] > 20
-    assert sized["split_orders"] > 1
-    assert "split" in sized["reason"].lower()
+    uncapped = int((100_000 * 0.97) // (11.1 * 30))
+    assert uncapped > DEFAULT_MAX_LOTS_PER_TRADE["banknifty"]
+    assert sized["lots"] == DEFAULT_MAX_LOTS_PER_TRADE["banknifty"]
+    assert sized["lots"] <= HARD_MAX_LOTS_PER_TRADE["banknifty"]
+    assert sized["max_lots_applied"] == DEFAULT_MAX_LOTS_PER_TRADE["banknifty"]
     from trading_shared.execution.qty import chunk_order_qty
 
     chunks = chunk_order_qty(sized["lots"] * 30, 30)
     assert chunks[0] == 600
     assert sum(chunks) == sized["lots"] * 30
+    assert all(c <= 600 for c in chunks)
+
+
+def test_utilization_rejects_fake_one_rupee_premium():
+    out = compute_utilization_lots(
+        "banknifty",
+        100_000,
+        1.0,
+        config={"max_trades_per_day": 5, "max_lots_per_trade": 0},
+        state={"trades_today": 0, "session_start_capital": 100_000},
+    )
+    assert out["action"] == "HALT"
+    assert out["lots"] == 0
+    assert "minimum" in out["reason"].lower()
+
+
+def test_utilization_hard_caps_never_thousands():
+    from trading_shared.strategies.scalping_desk.constants import HARD_MAX_LOTS_PER_TRADE
+
+    out = compute_utilization_lots(
+        "banknifty",
+        5_000_000,
+        8.0,
+        config={"max_trades_per_day": 5, "max_lots_per_trade": 0},
+        state={"trades_today": 0, "session_start_capital": 5_000_000},
+        lot_size=30,
+    )
+    assert out["action"] == "TRADE"
+    assert out["lots"] <= HARD_MAX_LOTS_PER_TRADE["banknifty"]
+    assert out["lots"] < 100
+
+
+def test_utilization_uses_live_lot_size_override():
+    out = compute_utilization_lots(
+        "banknifty",
+        50_000,
+        50.0,
+        config={"max_trades_per_day": 5, "max_lots_per_trade": 2},
+        state={"trades_today": 0, "session_start_capital": 50_000},
+        lot_size=35,
+    )
+    assert out["action"] == "TRADE"
+    assert out["lot_size"] == 35
+    assert out["lots"] == 2
+    assert out["exchange_freeze_lots"] == 17  # floor(600/35)
 
 
 def test_parse_insufficient_funds_and_affordable_lots():
@@ -127,6 +180,18 @@ def test_utilization_honors_max_lots():
     assert out["lots"] == 2
 
 
+def test_chunk_order_qty_banknifty_lot_variants():
+    from trading_shared.execution.qty import chunk_order_qty, max_lots_per_order
+
+    for lot in (15, 25, 30, 35):
+        freeze_lots = max_lots_per_order(lot)
+        qty = freeze_lots * lot * 2 + lot
+        chunks = chunk_order_qty(qty, lot)
+        assert all(c % lot == 0 for c in chunks)
+        assert all(c <= 600 for c in chunks)
+        assert sum(chunks) == (qty // lot) * lot
+
+
 def test_entry_lock_blocks_second_acquire():
     redis = _FakeRedis()
     key = entry_lock_key(1, "banknifty")
@@ -143,11 +208,57 @@ def test_entry_cooldown_flag():
     assert entry_cooldown_active(redis, 1, "banknifty") is True
 
 
+def test_option_strike_key_normalizes_right():
+    assert option_strike_key("NIFTY08SEP2623850PE") == "23850PE"
+    assert option_strike_key("BANKNIFTY08SEP2652500CE") == "52500CE"
+
+
+def test_range_bound_same_strike_cooldown_blocks_repeat():
+    redis = _FakeRedis()
+    symbol = "NIFTY08SEP2623850PE"
+    set_same_strike_cooldown(redis, 1, "nifty50", symbol)
+    blocked, reason = range_bound_same_strike_blocked(
+        regime={"regime": "RANGE_BOUND"},
+        option_symbol=symbol,
+        redis_client=redis,
+        user_id=1,
+        instrument_key="nifty50",
+    )
+    assert blocked is True
+    assert "23850PE" in reason
+
+    ok, _ = range_bound_same_strike_blocked(
+        regime={"regime": "TRENDING_BEAR"},
+        option_symbol=symbol,
+        redis_client=redis,
+        user_id=1,
+        instrument_key="nifty50",
+    )
+    assert ok is False
+
+
+def test_range_bound_same_strike_uses_trade_history():
+    from datetime import datetime, timezone
+
+    history = [
+        {
+            "option_symbol": "NIFTY08SEP2623850PE",
+            "entry_time": datetime.now(timezone.utc).isoformat(),
+        }
+    ]
+    blocked, _ = range_bound_same_strike_blocked(
+        regime="RANGE_BOUND",
+        option_symbol="NIFTY08SEP2623850PE",
+        trade_history=history,
+    )
+    assert blocked is True
+
+
 def test_entered_this_cycle_uses_entry_time():
     from datetime import datetime, timedelta, timezone
 
     fresh = {"entry_time": datetime.now(timezone.utc).isoformat()}
-    stale = {"entry_time": (datetime.now(timezone.utc) - timedelta(seconds=40)).isoformat()}
+    stale = {"entry_time": (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat()}
     assert _entered_this_cycle(fresh) is True
     assert _entered_this_cycle(stale) is False
 
@@ -219,10 +330,11 @@ def test_live_net_qty_ignores_expired_symbols():
 
     monkey_today = date(2026, 8, 21)
 
-    def _expired(symbol, *, as_of=None):
-        return eg.option_symbol_is_expired(symbol, as_of=as_of or monkey_today)
-
     original = eg.option_symbol_is_expired
+
+    def _expired(symbol, *, as_of=None):
+        return original(symbol, as_of=as_of or monkey_today)
+
     eg.option_symbol_is_expired = _expired
     try:
         assert eg.live_underlying_net_qty(_DB(), 1, "NIFTY") == 0

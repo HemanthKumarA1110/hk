@@ -22,6 +22,11 @@ export function toggleScalpingAutoTrading(instrument, enabled) {
   return api.post(`/strategies/scalping/desk/${instrument}/auto-trading`, { enabled }).then((res) => res.data)
 }
 
+/** Start a fresh auto-trade session — prior count/PnL history stops counting toward guards. @param {string} instrument */
+export function refreshScalpingSession(instrument) {
+  return api.post(`/strategies/scalping/desk/${instrument}/refresh-session`).then((res) => res.data)
+}
+
 /** @param {string} instrument @param {object} payload */
 export function runScalpingBacktest(instrument, payload) {
   return api.post(`/strategies/scalping/desk/${instrument}/backtest`, payload, { timeout: 60000 }).then((res) => res.data)
@@ -53,6 +58,23 @@ export async function ensureMarketStream() {
     return startMarketStream().catch(() => status)
   }
   return status
+}
+
+export function fetchTradingMode() {
+  return api.get('/strategies/trading-mode').then((res) => res.data)
+}
+
+/** @param {'live' | 'paper'} mode @param {boolean} [confirmLive] */
+export function setTradingMode(mode, confirmLive = false) {
+  return api.post('/strategies/trading-mode', { mode, confirm_live: confirmLive }).then((res) => res.data)
+}
+
+export function fetchPaperSummary() {
+  return api.get('/strategies/paper/summary').then((res) => res.data)
+}
+
+export function savePaperConfig(config) {
+  return api.put('/strategies/paper/config', config).then((res) => res.data)
 }
 
 export function wsMarketUrl() {

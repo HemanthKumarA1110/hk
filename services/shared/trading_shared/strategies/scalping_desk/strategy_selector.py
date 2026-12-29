@@ -167,6 +167,7 @@ def select_and_evaluate(
             fixed_strategy_id=fixed,
             skip_session=skip_session,
             enriched=enriched,
+            battle_session_enabled=True,
         )
         meta["mode"] = strategy_mode
         return signal, meta
@@ -178,6 +179,7 @@ def select_and_evaluate(
         underlying=underlying,
         instrument_key=instrument_key,
         pre_enriched=enriched,
+        battle_session_enabled=True,
     )
     rankings = score_strategies(context)
 
@@ -240,6 +242,7 @@ def _evaluate_catalog_strategy(
     params: dict[str, Any] | None = None,
     skip_session: bool = False,
     enriched: bool = False,
+    battle_session_enabled: bool = True,
 ) -> tuple[ScalpSignal | None, dict[str, Any]]:
     """Evaluate a single catalog strategy by code."""
     meta = STRATEGY_CATALOG.get(code)
@@ -260,6 +263,7 @@ def _evaluate_catalog_strategy(
             fixed_strategy_id=sid,
             skip_session=skip_session,
             enriched=enriched,
+            battle_session_enabled=battle_session_enabled,
         )
     elif family == "smc":
         _, evaluate_smc_best, _ = _smc_registry()
@@ -272,6 +276,8 @@ def _evaluate_catalog_strategy(
             instrument_key=instrument_key,
             params=smc_params,
             fixed_strategy_id=sid,
+            skip_session=skip_session,
+            battle_session_enabled=battle_session_enabled,
         )
     else:
         reg = STRATEGY_REGISTRY.get(sid)
@@ -282,6 +288,7 @@ def _evaluate_catalog_strategy(
             "instrument_key": instrument_key,
             "params": params,
             "skip_session": skip_session,
+            "battle_session_enabled": battle_session_enabled,
         }
         signal = reg["evaluate"](df, timeframe, option_chain, lot_size, **eval_kwargs)
         sel = {
@@ -363,6 +370,7 @@ def select_from_catalog(
         instrument_key,
     )
 
+    battle_on = bool(config.get("battle_session_enabled", True))
     context = build_market_context(
         df,
         tick=tick,
@@ -370,6 +378,7 @@ def select_from_catalog(
         underlying=underlying,
         instrument_key=instrument_key,
         pre_enriched=enriched,
+        battle_session_enabled=battle_on,
     )
     rankings = score_strategies(context)
 
@@ -409,6 +418,7 @@ def select_from_catalog(
             params=params,
             skip_session=skip_session,
             enriched=enriched,
+            battle_session_enabled=battle_on,
         )
         if signal:
             ranking = next(

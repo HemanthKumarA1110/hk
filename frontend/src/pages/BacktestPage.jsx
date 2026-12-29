@@ -11,6 +11,7 @@ import {
   fetchSwingDesk,
 } from '../api'
 import DeskBacktestModule from '../components/DeskBacktestModule'
+import HedgeBacktestPanel from '../components/HedgeBacktestPanel'
 import EquityCurveChart from '../components/EquityCurveChart'
 import MetricCard from '../components/MetricCard'
 import BacktestModule from '../components/scalping/BacktestModule'
@@ -21,6 +22,7 @@ const TABS = [
   { id: 'scalping', label: 'Scalping' },
   { id: 'intraday', label: 'Intraday' },
   { id: 'swing', label: 'Swing' },
+  { id: 'hedge', label: 'Options Hedge' },
   { id: 'history', label: 'Run history' },
 ]
 
@@ -45,6 +47,7 @@ export default function BacktestPage() {
   const [history, setHistory] = useState([])
   const [historyRun, setHistoryRun] = useState(null)
   const [historyBusy, setHistoryBusy] = useState(false)
+  const [hedgeInstrument, setHedgeInstrument] = useState('nifty50')
 
   const niftyBacktest = useBacktest('nifty50')
   const bankBacktest = useBacktest('banknifty')
@@ -147,7 +150,7 @@ export default function BacktestPage() {
           <section className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 text-sm text-slate-400">
             <p className="text-amber-400 font-medium mb-1">Scalping · SCALP-* catalog</p>
             <p>
-              Index options backtest on Angel One 1m candles (max 60 days). Nifty 50 and Bank Nifty run
+              Index options backtest on broker 1m candles (max 60 days). Nifty 50 and Bank Nifty run
               independently — pick a strategy per instrument.
             </p>
           </section>
@@ -188,7 +191,7 @@ export default function BacktestPage() {
             <p className="text-cyan-400 font-medium mb-1">Intraday · INTRA-* catalog</p>
             <p>
               Auto-picks top Nifty 50 names by screen score, then backtests each with split capital.
-              Uncheck demo data when Angel One is connected for real 5m history.
+              Uncheck demo data when a broker is connected for real 5m history.
             </p>
           </section>
           <DeskBacktestModule
@@ -224,6 +227,10 @@ export default function BacktestPage() {
             defaultOpen
           />
         </div>
+      )}
+
+      {tab === 'hedge' && (
+        <HedgeBacktestPanel instrument={hedgeInstrument} onInstrument={setHedgeInstrument} />
       )}
 
       {tab === 'history' && (
