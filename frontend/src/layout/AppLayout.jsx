@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import BrandLogo from '../components/BrandLogo'
 import PageAccessGuard from '../components/PageAccessGuard'
 import Sidebar from './Sidebar'
+import TradingModeBar from '../components/TradingModeBar'
 
 export default function AppLayout() {
   const [navOpen, setNavOpen] = useState(false)
@@ -62,6 +63,7 @@ export default function AppLayout() {
       <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden pt-14 md:pt-0">
         <div className="max-w-7xl mx-auto w-full p-4 sm:p-6">
           <PageAccessGuard>
+            <TradingModeBar />
             <Outlet />
           </PageAccessGuard>
         </div>

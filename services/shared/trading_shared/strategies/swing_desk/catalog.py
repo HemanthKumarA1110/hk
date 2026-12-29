@@ -31,17 +31,6 @@ STRATEGY_CATALOG: list[dict[str, Any]] = [
         "family": "swing",
         "live_default_enabled": True,
     },
-    {
-        "code": "SWING-TREND-PULLBACK",
-        "id": "trend_pullback",
-        "label": "Trend Pullback Breakout",
-        "description": (
-            "High-quality EMA stack + controlled pullback to support · breakout confirm · "
-            "RVOL · ATR stop 1.5× · trail · live disabled by default (backtest first)."
-        ),
-        "family": "swing",
-        "live_default_enabled": False,
-    },
 ]
 
 SWING_STRATEGIES = list(STRATEGY_CATALOG)

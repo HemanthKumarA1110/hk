@@ -1,155 +1,182 @@
-import pytest
+"""Paper mode stays off Angel One and keeps its own book."""
 
-from trading_shared.broker.angel_one.exceptions import AngelOneAuthError
-from trading_shared.execution.executor import OrderRejectedError
-from trading_shared.execution.paper import PaperTradeExecutor, _calc_pnl, _desk_to_source, _source_label
-from trading_shared.schemas.order import OrderCreateRequest
-from trading_shared.strategies.scalping_desk.service import _entry_bars_held
+from __future__ import annotations
 
+import inspect
+import json
 
-class _FakeTickBus:
-    def __init__(self, ltp: float | None):
-        self.ltp = ltp
-
-    def get_tick(self, _exchange_type, _token):
-        if self.ltp is None:
-            return None
-        return {"ltp": self.ltp, "token": _token}
+import trading_shared.execution.paper_engine as paper_engine
+from trading_shared.execution.paper_engine import PaperTradingEngine, long_pnl, performance_stats, simulate_fill
+from trading_shared.execution.trading_mode import MODE_LIVE, MODE_PAPER, ModeSwitchError, TradingModeStore
+from trading_shared.strategies.scalping_desk.service import ScalpingDeskService
 
 
-def test_calc_pnl_buy_and_sell():
-    assert _calc_pnl("BUY", 100, 105, 10) == 50
-    assert _calc_pnl("SELL", 100, 95, 10) == 50
+class _Redis:
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def set(self, key, value):
+        self.store[key] = value
+        return True
+
+    def setex(self, key, _ttl, value):
+        self.store[key] = value
+        return True
 
 
-def test_desk_to_source_mapping():
-    assert _desk_to_source(None) == "live_trading"
-    assert _desk_to_source("intraday") == "intraday_desk"
-    assert _desk_to_source("swing") == "swing_desk"
-    assert _desk_to_source("scalping:nifty50") == "scalping_desk"
-    assert _source_label("intraday_desk") == "Intraday"
-    assert _source_label("swing_desk") == "Swing"
-    assert _source_label("scalping_desk") == "Scalping"
+def _store() -> tuple[TradingModeStore, _Redis]:
+    store = TradingModeStore.__new__(TradingModeStore)
+    client = _Redis()
+    store.client = client
+    return store, client
 
 
-def test_infer_source_from_order_product():
-    from trading_shared.execution.paper import _infer_source_from_order
-    from trading_shared.models.order import BrokerOrder
-
-    swing = BrokerOrder(exchange="NSE", product="DELIVERY", symbol="CIPLA-EQ")
-    assert _infer_source_from_order(swing, None) == "swing_desk"
-    intraday = BrokerOrder(exchange="NSE", product="INTRADAY", symbol="SBIN-EQ")
-    assert _infer_source_from_order(intraday, None) == "intraday_desk"
-    scalp = BrokerOrder(exchange="NFO", product="INTRADAY", symbol="NIFTY07JUL2624400CE")
-    assert _infer_source_from_order(scalp, None) == "scalping_desk"
+def test_missing_mode_defaults_to_live_without_overwrite():
+    store, client = _store()
+    assert store.get(1) == MODE_LIVE
+    assert "trading_mode:1" not in client.store
 
 
-@pytest.mark.asyncio
-async def test_resolve_live_price_uses_redis_stream(monkeypatch):
-    executor = PaperTradeExecutor.__new__(PaperTradeExecutor)
-    executor.market_bus = _FakeTickBus(142.5)
-    price, source = await PaperTradeExecutor._resolve_live_price(executor, "NFO", "NIFTY24JUL24000CE", "12345", 0)
-    assert price == 142.5
-    assert source == "angel_stream"
+def test_paper_mode_persists_and_blocks_switch_while_open():
+    store, client = _store()
+    assert store.set(1, MODE_PAPER) == MODE_PAPER
+    assert store.get(1) == MODE_PAPER
+    client.store["scalping:desk:1:nifty50:paper"] = json.dumps({"active_trades": [{"order_id": "PAPER-1"}]})
+    try:
+        store.set(1, MODE_LIVE)
+        raised = False
+    except ModeSwitchError:
+        raised = True
+    assert raised
+    assert store.get(1) == MODE_PAPER
 
 
-@pytest.mark.asyncio
-async def test_resolve_live_price_rejects_without_live_data():
-    executor = PaperTradeExecutor.__new__(PaperTradeExecutor)
-    executor.market_bus = _FakeTickBus(None)
-
-    class _FakeSession:
-        async def get_client_for_user(self, _user_id):
-            raise AngelOneAuthError("no session")
-
-    executor.session_manager = _FakeSession()
-
-    with pytest.raises(OrderRejectedError):
-        await PaperTradeExecutor._resolve_live_price(executor, "NSE", "SBIN-EQ", "999", 0)
+def test_paper_engine_has_no_broker_order_api():
+    source = inspect.getsource(paper_engine)
+    assert "place_order" not in source
+    assert "placeOrder" not in source
+    assert "modifyOrder" not in source
+    assert "cancelOrder" not in source
 
 
-def test_entry_bars_held_uses_entry_time():
-    from datetime import datetime, timedelta, timezone
-
-    ten_min_ago = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
-    held = _entry_bars_held({"entry_time": ten_min_ago})
-    assert held >= 9
-
-
-@pytest.mark.asyncio
-async def test_place_order_does_not_persist_risk_rejection(monkeypatch):
-    from unittest.mock import MagicMock
-
-    executor = PaperTradeExecutor.__new__(PaperTradeExecutor)
-    executor.user_id = 1
-    executor.db = MagicMock()
-    executor.risk = MagicMock()
-    executor.risk.evaluate_trade.return_value = {"approved": False, "reason": "Daily loss cap"}
-    executor.risk.engine.dynamic_stoploss.return_value = 90.0
-
-    async def _resolve_symbol(*_args, **_kwargs):
-        return "NIFTY24JUL24000CE", "12345", "NFO"
-
-    async def _resolve_live_price(*_args, **_kwargs):
-        return 142.5, "angel_stream"
-
-    monkeypatch.setattr(executor, "_resolve_symbol", _resolve_symbol)
-    monkeypatch.setattr(executor, "_resolve_live_price", _resolve_live_price)
-
-    payload = OrderCreateRequest(
-        symbol="NIFTY24JUL24000CE",
-        symboltoken="12345",
-        exchange="NFO",
-        side="BUY",
-        qty=50,
-        order_type="MARKET",
-        price=0,
-        product="INTRADAY",
+def test_slippage_charges_and_stats():
+    buy = simulate_fill("BUY", 100, 0.05)
+    sell = simulate_fill("SELL", 110, 0.05)
+    assert buy == 100.05
+    assert sell == 109.95
+    gross, net = long_pnl(buy, sell, 75, charges=40)
+    assert gross > 0
+    assert net == round(gross - 40, 2)
+    stats = performance_stats(
+        [
+            {"status": "closed", "net_pnl": 100, "gross_pnl": 120},
+            {"status": "closed", "net_pnl": -40, "gross_pnl": -20},
+        ]
     )
-
-    with pytest.raises(OrderRejectedError, match="Daily loss cap"):
-        await executor.place_order(payload)
-
-    executor.db.add.assert_not_called()
-    executor.db.commit.assert_not_called()
+    assert stats["total_trades"] == 2
+    assert stats["win_rate"] == 50.0
+    assert stats["profit_factor"] == 2.5
+    assert stats["max_drawdown"] == 40
 
 
-@pytest.mark.asyncio
-async def test_desk_paper_order_uses_desk_qty_despite_full_exposure(monkeypatch):
-    from unittest.mock import MagicMock
+def test_paper_fill_and_close_do_not_call_executor(monkeypatch):
+    calls = []
 
-    executor = PaperTradeExecutor.__new__(PaperTradeExecutor)
-    executor.user_id = 1
-    executor.db = MagicMock()
-    executor.db.add = MagicMock()
-    executor.db.commit = MagicMock()
-    executor.db.refresh = MagicMock(side_effect=lambda row: row)
-    executor.risk = MagicMock()
-    executor.risk.engine.can_trade.return_value = (True, "ok")
-    executor.risk.engine.dynamic_stoploss.return_value = 72.0
-    executor.risk.register_trade = MagicMock(return_value={})
+    class _Executor:
+        def __init__(self, *_args, **_kwargs):
+            pass
 
-    async def _resolve_symbol(*_args, **_kwargs):
-        return "NIFTY14JUL2624200CE", "12345", "NFO"
+        async def place_order(self, *_args, **_kwargs):
+            calls.append("place")
 
-    async def _resolve_live_price(*_args, **_kwargs):
-        return 82.2, "limit"
-
-    monkeypatch.setattr(executor, "_resolve_symbol", _resolve_symbol)
-    monkeypatch.setattr(executor, "_resolve_live_price", _resolve_live_price)
-
-    payload = OrderCreateRequest(
-        symbol="NIFTY14JUL2624200CE",
-        symboltoken="12345",
-        exchange="NFO",
-        side="BUY",
-        qty=75,
-        order_type="MARKET",
-        price=82.2,
-        product="INTRADAY",
+    monkeypatch.setattr(
+        "trading_shared.strategies.scalping_desk.service.OrderExecutor",
+        _Executor,
     )
+    desk = ScalpingDeskService.__new__(ScalpingDeskService)
+    desk.user_id = 1
+    desk.db = None
+    desk.instrument_key = "nifty50"
+    desk.meta = {"lot_size": 75, "option_exchange": "NFO"}
+    opened = desk._place_paper_buy(
+        {"option_symbol": "NIFTY26DEC24000CE", "entry": 100},
+        {"lots": 1, "lot_size": 75, "strategy_code": "ORB", "stoploss": 80, "target": 120, "entry": 100},
+        realized=0,
+    )
+    assert opened["ok"] is True
+    assert str(opened["order_id"]).startswith("PAPER-")
+    closed = desk._close_paper_position(
+        {
+            "execution_mode": "paper",
+            "order_id": opened["order_id"],
+            "option_symbol": "NIFTY26DEC24000CE",
+            "lots": 1,
+            "lot_size": 75,
+            "entry": opened["entry"],
+            "paper_charges": opened["charges"],
+            "strategy_code": "ORB",
+        },
+        exit_premium=110,
+        reason="target_hit",
+    )
+    assert closed["ok"] is True
+    assert closed["fill_source"] == "paper_live_price"
+    assert closed["net_pnl"] != 0 or closed["gross_pnl"] != 0
+    assert calls == []
 
-    result = await executor.place_order(payload, desk="scalping:nifty50", strategy_code="SCALP-BT-003")
 
-    assert result["qty"] == 75
-    executor.risk.evaluate_trade.assert_not_called()
+def test_paper_save_does_not_clobber_live_book():
+    desk = ScalpingDeskService.__new__(ScalpingDeskService)
+    desk.user_id = 1
+    desk.instrument_key = "nifty50"
+    desk.state_key = "scalping:desk:1:nifty50:state"
+    desk.redis = _Redis()
+    desk.redis.store[desk.state_key] = json.dumps(
+        {
+            "signals": [{"id": "live-signal"}],
+            "active_trades": [{"order_id": "LIVE-1"}],
+            "daily_pnl": 10,
+            "trading_day": "2099-01-01",
+        }
+    )
+    desk._stream_connected = lambda: True
+    desk.get_trading_mode = lambda: MODE_PAPER
+    state = desk.get_state()
+    assert state["active_trades"] == []
+    state["active_trades"] = [{"order_id": "PAPER-9"}]
+    state["signals"] = [{"id": "shared"}]
+    desk._save_state(state)
+    live = json.loads(desk.redis.store[desk.state_key])
+    paper = json.loads(desk.redis.store["scalping:desk:1:nifty50:paper"])
+    assert live["active_trades"] == [{"order_id": "LIVE-1"}]
+    assert live["signals"] == [{"id": "shared"}]
+    assert paper["active_trades"] == [{"order_id": "PAPER-9"}]
+
+
+def test_failed_paper_fill_does_not_fall_back(monkeypatch):
+    calls = []
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("tick missing")
+
+    monkeypatch.setattr(PaperTradingEngine, "open_long", _boom)
+    desk = ScalpingDeskService.__new__(ScalpingDeskService)
+    desk.user_id = 1
+    desk.db = None
+    desk.instrument_key = "banknifty"
+    desk.meta = {"option_exchange": "NFO"}
+
+    def _boom(*_args, **_kwargs):
+        calls.append("live")
+        raise AssertionError("live order")
+
+    monkeypatch.setattr(desk, "_place_scalping_option_buy", _boom)
+    result = desk._place_paper_buy(
+        {"option_symbol": "BANKNIFTY", "entry": 200},
+        {"lots": 1, "lot_size": 30, "entry": 200, "stoploss": 150, "target": 250},
+        realized=0,
+    )
+    assert result["ok"] is False
+    assert calls == []

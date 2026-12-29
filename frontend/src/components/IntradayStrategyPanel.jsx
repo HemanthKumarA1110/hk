@@ -14,7 +14,7 @@ function loadEnabled(strategies) {
   )
 }
 
-/** Toggleable list of intraday desk strategies (ORB, VWAP, EMA+RSI). */
+/** Toggleable list of intraday desk strategies (ORB, VWAP-ORB). */
 export default function IntradayStrategyPanel({ strategies = [], compact = false }) {
   const [enabled, setEnabled] = useState(() => loadEnabled(strategies))
 

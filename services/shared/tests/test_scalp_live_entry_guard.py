@@ -258,7 +258,7 @@ def test_entered_this_cycle_uses_entry_time():
     from datetime import datetime, timedelta, timezone
 
     fresh = {"entry_time": datetime.now(timezone.utc).isoformat()}
-    stale = {"entry_time": (datetime.now(timezone.utc) - timedelta(seconds=40)).isoformat()}
+    stale = {"entry_time": (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat()}
     assert _entered_this_cycle(fresh) is True
     assert _entered_this_cycle(stale) is False
 

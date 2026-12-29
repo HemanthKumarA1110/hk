@@ -11,6 +11,7 @@ import {
   fetchSwingDesk,
 } from '../api'
 import DeskBacktestModule from '../components/DeskBacktestModule'
+import HedgeBacktestPanel from '../components/HedgeBacktestPanel'
 import EquityCurveChart from '../components/EquityCurveChart'
 import MetricCard from '../components/MetricCard'
 import BacktestModule from '../components/scalping/BacktestModule'
@@ -21,6 +22,7 @@ const TABS = [
   { id: 'scalping', label: 'Scalping' },
   { id: 'intraday', label: 'Intraday' },
   { id: 'swing', label: 'Swing' },
+  { id: 'hedge', label: 'Options Hedge' },
   { id: 'history', label: 'Run history' },
 ]
 
@@ -45,6 +47,7 @@ export default function BacktestPage() {
   const [history, setHistory] = useState([])
   const [historyRun, setHistoryRun] = useState(null)
   const [historyBusy, setHistoryBusy] = useState(false)
+  const [hedgeInstrument, setHedgeInstrument] = useState('nifty50')
 
   const niftyBacktest = useBacktest('nifty50')
   const bankBacktest = useBacktest('banknifty')
@@ -224,6 +227,10 @@ export default function BacktestPage() {
             defaultOpen
           />
         </div>
+      )}
+
+      {tab === 'hedge' && (
+        <HedgeBacktestPanel instrument={hedgeInstrument} onInstrument={setHedgeInstrument} />
       )}
 
       {tab === 'history' && (

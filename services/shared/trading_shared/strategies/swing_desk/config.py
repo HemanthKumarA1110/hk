@@ -5,6 +5,9 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from trading_shared.strategies.equity_trailing import equity_trailing_defaults
+from trading_shared.strategies.scalping_desk.premium_trailing import merge_dynamic_trailing
+
 # ---------------------------------------------------------------------------
 # Defaults (initial production baseline — not claimed optimal)
 # ---------------------------------------------------------------------------
@@ -51,7 +54,6 @@ DEFAULT_MAX_HOLD_DAYS = {
     "SWING-EMA": 45,
     "SWING-RSI": 15,
     "SWING-BO-ATR": 45,
-    "SWING-TREND-PULLBACK": 20,
 }
 
 # Score component weights (sum ~100 when all maxed)
@@ -70,8 +72,6 @@ def default_strategy_settings() -> dict[str, dict[str, bool]]:
         "SWING-EMA": {"enabled": True},
         "SWING-RSI": {"enabled": True},
         "SWING-BO-ATR": {"enabled": True},
-        # New strategy: backtest-only until edge validated — do not enable live by default
-        "SWING-TREND-PULLBACK": {"enabled": False},
     }
 
 
@@ -104,6 +104,8 @@ def default_desk_config() -> dict[str, Any]:
         "regime_size_mult": dict(DEFAULT_REGIME_SIZE_MULT),
         "use_next_day_execution": True,  # backtest preference
         "swing_strategy_settings": default_strategy_settings(),
+        "dynamic_trailing_enabled": False,
+        "dynamic_trailing": equity_trailing_defaults(),
     }
 
 
@@ -126,6 +128,10 @@ def merge_desk_config(raw: dict | None) -> dict[str, Any]:
             base = dict(cfg[key])
             base.update(value)
             cfg[key] = base
+        elif key == "dynamic_trailing":
+            continue
+        elif key == "dynamic_trailing_enabled":
+            cfg[key] = bool(value)
         elif value is not None:
             cfg[key] = value
 
@@ -136,6 +142,8 @@ def merge_desk_config(raw: dict | None) -> dict[str, Any]:
         if code in merged_settings and isinstance(settings, dict):
             merged_settings[code] = {**merged_settings[code], **settings}
     cfg["swing_strategy_settings"] = merged_settings
+    cfg["dynamic_trailing_enabled"] = bool(cfg.get("dynamic_trailing_enabled"))
+    cfg["dynamic_trailing"] = merge_dynamic_trailing(raw)
 
     # Keep max_daily_loss_inr aligned when only pct is set
     capital = float(cfg.get("capital") or DEFAULT_CAPITAL)

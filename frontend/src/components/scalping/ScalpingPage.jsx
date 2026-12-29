@@ -3,10 +3,11 @@ import { useAngelOneWebSocket } from '../../hooks/useAngelOneWebSocket'
 import { useScalpingStrategy } from '../../hooks/useScalpingStrategy'
 import { useAIDecision } from '../../hooks/useAIDecision'
 import { useBacktest } from '../../hooks/useBacktest'
-import { saveScalpingDeskConfig, toggleScalpingAutoTrading, runWeeklyParameterTune } from '../../services/angelOneApi'
+import { saveScalpingDeskConfig, toggleScalpingAutoTrading, runWeeklyParameterTune, refreshScalpingSession } from '../../services/angelOneApi'
 import { closeActiveScalpingTrade, startMarketStream } from '../../api'
 import { INSTRUMENT_META } from '../../types/scalping.types'
 import LiveChart from './LiveChart'
+import DynamicTrailingPanel from './DynamicTrailingPanel'
 import TradeConfigPanel from './TradeConfigPanel'
 import AIAutoToggle from './AIAutoToggle'
 import SignalCard from './SignalCard'
@@ -17,6 +18,7 @@ import BacktestModule from './BacktestModule'
 import AIOptimizationPanel from './AIOptimizationPanel'
 import StrategySelectorPanel from './StrategySelectorPanel'
 import StreamStatusPanel from './StreamStatusPanel'
+import PaperDeskPanel from './PaperDeskPanel'
 import { filterStrategiesForDesk } from '../../utils/strategyFilters'
 
 /**
@@ -41,6 +43,7 @@ export default function ScalpingDeskPage({ instrument }) {
   const [toast, setToast] = useState('')
   const [optimization, setOptimization] = useState(null)
   const [closingOrderId, setClosingOrderId] = useState('')
+  const [refreshingSession, setRefreshingSession] = useState(false)
 
   useEffect(() => {
     const onBrokerChanged = () => {
@@ -133,6 +136,29 @@ export default function ScalpingDeskPage({ instrument }) {
     }
   }
 
+  const handleRefreshSession = async () => {
+    const confirmed = window.confirm(
+      'Start a fresh auto-trade session?\n\n' +
+        'Trade count, daily P&L, win/loss streaks and capital guards restart from zero. ' +
+        'Closed history is archived and will no longer count.\n\n' +
+        'Market hours, stream and expiry safety checks still apply.'
+    )
+    if (!confirmed) return
+    setRefreshingSession(true)
+    try {
+      const result = await refreshScalpingSession(instrument)
+      showToast(
+        `Fresh session #${result.session_epoch} started — guards reset` +
+          (result.archived_trades ? ` · ${result.archived_trades} trade(s) archived` : '')
+      )
+      refresh()
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'Fresh session failed')
+    } finally {
+      setRefreshingSession(false)
+    }
+  }
+
   const handleEmergencyClose = async (trade) => {
     const label = trade?.option_symbol || `${trade?.signal_type || 'Active'} trade`
     const confirmed = window.confirm(`Close ${label} immediately at market?`)
@@ -164,12 +190,14 @@ export default function ScalpingDeskPage({ instrument }) {
         </div>
       )}
 
+      <PaperDeskPanel instrument={instrument} />
+
       <header className="flex flex-wrap items-start justify-between gap-4 min-w-0">
         <div className="min-w-0 flex-1">
           <p className="text-amber-400 text-xs uppercase tracking-widest">Scalping Desk</p>
           <h2 className="text-2xl sm:text-3xl font-bold mt-1 break-words">{meta.label}</h2>
           <p className="text-slate-400 mt-1 text-sm sm:text-base break-words">
-            3 Nifty / 5 Bank Nifty strategies · buy CE/PE only · live broker auto-trading
+            3 Nifty / 5 Bank Nifty strategies · buy CE/PE only · {desk?.trading_mode === 'paper' ? 'paper simulation' : 'live broker auto-trading'}
           </p>
           <p className="text-xs mt-2 text-slate-500 break-words">
             Desk orders are live MARKET/MIS via broker · turn on AI Auto Trading for entries
@@ -178,16 +206,32 @@ export default function ScalpingDeskPage({ instrument }) {
             Spot ₹{Number(desk?.spot || 0).toLocaleString('en-IN')} ({desk?.spot_change_pct ?? 0}%)
             · {desk?.strategy_label || 'AI Adaptive Scalp'} v{desk?.strategy_version || 4}
             {desk?.strategy_selection?.regime && ` · ${desk.strategy_selection.regime}`}
+            {desk?.session_epoch ? ` · Fresh session #${desk.session_epoch}` : ''}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={evaluate}
-          disabled={loading}
-          className="w-full sm:w-auto shrink-0 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold px-5 py-2.5 min-h-[44px] disabled:opacity-50"
-        >
-          {loading ? 'Evaluating…' : 'Run Strategy'}
-        </button>
+        <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto shrink-0">
+          <button
+            type="button"
+            onClick={handleRefreshSession}
+            disabled={refreshingSession || (desk?.active_trades || []).length > 0}
+            title={
+              (desk?.active_trades || []).length > 0
+                ? 'Close the active trade before starting a fresh session'
+                : 'Fresh auto-trade session — ignore prior trade count and PnL for guards'
+            }
+            className="w-full sm:w-auto shrink-0 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-semibold px-5 py-2.5 min-h-[44px] disabled:opacity-50"
+          >
+            {refreshingSession ? 'Refreshing…' : '↻ Refresh Session'}
+          </button>
+          <button
+            type="button"
+            onClick={evaluate}
+            disabled={loading}
+            className="w-full sm:w-auto shrink-0 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold px-5 py-2.5 min-h-[44px] disabled:opacity-50"
+          >
+            {loading ? 'Evaluating…' : 'Run Strategy'}
+          </button>
+        </div>
       </header>
 
       {error && <p className="text-rose-400 text-sm">{error}</p>}
@@ -299,6 +343,7 @@ export default function ScalpingDeskPage({ instrument }) {
             config={cfg}
             onChange={persistConfig}
           />
+          <DynamicTrailingPanel config={cfg} onChange={persistConfig} />
           <TradeConfigPanel
             instrument={instrument}
             config={cfg}

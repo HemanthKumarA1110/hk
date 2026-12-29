@@ -130,6 +130,10 @@ def run_strategy_backtest(
         merged = merge_orb_params(bt_params, "nifty50")
         # Drop stale blocking filters from older saved desk configs (pre-v21 retune).
         # Prior-inside + morning-only cutoff collapses the strategy to ~1 trade.
+        # Never wipe explicit ATR-scaled / V2 configs.
+        atr_mode = float(merged.get("orb_stop_atr_mult") or 0) > 0 or float(
+            merged.get("orb_or_range_atr_min") or 0
+        ) > 0
         prior = str(merged.get("orb_prior_mode") or "").lower().strip()
         require_inside = bool(merged.get("orb_require_inside_or", False)) or prior in (
             "close_inside",
@@ -139,7 +143,7 @@ def run_strategy_backtest(
             "close",
         )
         morning_only = int(merged.get("orb_entry_cutoff_min") or 0) <= (10 * 60 + 30)
-        if require_inside or morning_only:
+        if not atr_mode and (require_inside or morning_only):
             merged = dict(ORB_BREAKOUT_NIFTY_DEFAULTS)
         bt_params = {**bt_params, "orb_breakout": merged}
 

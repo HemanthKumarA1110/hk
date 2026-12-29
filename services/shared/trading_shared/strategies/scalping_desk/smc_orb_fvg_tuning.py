@@ -7,14 +7,53 @@ from typing import Any
 
 from trading_shared.strategies.scalping_desk.smc_scalping_engine import DEFAULT_SMC_PARAMS
 
-# Nifty 50 SMC ORB+FVG — OFAT + WF on Angel One 1m (2026-06-10→08-09).
-# Baseline already ~100% WR / small expectancy; retune raises trade count + expectancy.
-# fvg_min_gap_pct units: gap/mid*100 >= value (0.008 ≈ near-unfiltered).
-# Flag: 100% WR / 0 DD persists OOS — premium-exit model rarely realizes losses; forward-test carefully.
-# ATR stop/target/trail were largely insensitive on this sample; values kept from OFAT lock.
+# Nifty 50 SMC ORB+FVG — retuned on 6m Angel One 1m (2026-05-25→11-21).
+# Promote: OR 45–90 + pad 0.30% (WR 53.6→54.6, PnL +31k→+101k, lower DD, +WF).
 SMC_ORB_FVG_NIFTY_DEFAULTS: dict[str, Any] = {
     **DEFAULT_SMC_PARAMS,
-    # Harder volume + tradeable OR floor (Sep 2026 RANGE_BOUND chop review).
+    "volume_min": 1.15,
+    "orb_minutes": 15,
+    "fvg_min_gap_pct": 0.008,
+    "entry_buffer_pct": 0.0,
+    "stop_atr_mult": 0.7,
+    "target_atr_mult": 1.0,
+    "trailing_atr_mult": 0.0,
+    "max_hold_bars": 6,
+    "smc_orb_range_min": 45.0,
+    "smc_orb_range_max": 90.0,
+    "smc_orb_skip_wide_or": True,
+    "smc_orb_pad_pct": 0.003,
+    "smc_orb_breakout_pad_pct": 0.0,
+    "smc_orb_entry_start_min": 9 * 60 + 25,
+    "smc_orb_entry_cutoff_min": 11 * 60,
+    "smc_orb_require_fvg": False,
+    "smc_orb_require_breakout": False,
+    "smc_orb_require_momentum": False,
+    "smc_orb_require_ema_momentum": False,
+    "smc_orb_momentum_mode": "off",
+    "smc_orb_path_mode": "fvg_or_mom",
+    "smc_orb_fvg_retest_mode": "touch",
+    "smc_orb_bias_mode": "block_opposite",
+    "smc_orb_require_structure": False,
+    "smc_orb_rsi_enabled": False,
+    "smc_orb_rsi_slope": False,
+    "smc_orb_rsi_call_min": 40,
+    "smc_orb_rsi_call_max": 70,
+    "smc_orb_rsi_put_min": 30,
+    "smc_orb_rsi_put_max": 60,
+    "smc_orb_ema_sep_pct": 0.0,
+    "smc_orb_reject_body_min": 0.5,
+    "smc_orb_reject_wick_min": 0.2,
+    "smc_orb_reject_body_max": 0.72,
+    "smc_orb_reject_mode": "body_or_wick",
+    "smc_entry_scan_every": 2,
+    "smc_min_bars_between": 3,
+    "smc_max_bars": 15000,
+}
+
+# Pre-v30 defaults (OR≥40 uncapped, pad 0.20%) for A/B rollback.
+SMC_ORB_FVG_NIFTY_LEGACY: dict[str, Any] = {
+    **DEFAULT_SMC_PARAMS,
     "volume_min": 1.15,
     "orb_minutes": 15,
     "fvg_min_gap_pct": 0.008,
@@ -52,48 +91,6 @@ SMC_ORB_FVG_NIFTY_DEFAULTS: dict[str, Any] = {
     "smc_orb_reject_mode": "body_or_wick",
     "smc_entry_scan_every": 2,
     "smc_min_bars_between": 3,
-    "smc_max_bars": 15000,
-}
-
-SMC_ORB_FVG_NIFTY_LEGACY: dict[str, Any] = {
-    **DEFAULT_SMC_PARAMS,
-    "volume_min": 0.95,
-    "orb_minutes": 15,
-    "fvg_min_gap_pct": 0.008,
-    "entry_buffer_pct": 0.12,
-    "stop_atr_mult": 1.0,
-    "target_atr_mult": 1.6,
-    "trailing_atr_mult": 0.75,
-    "max_hold_bars": 12,
-    "smc_orb_range_min": 0.0,
-    "smc_orb_range_max": 99999.0,
-    "smc_orb_skip_wide_or": False,
-    "smc_orb_pad_pct": 0.0008,
-    "smc_orb_breakout_pad_pct": 0.0,
-    "smc_orb_entry_start_min": 9 * 60 + 30,
-    "smc_orb_entry_cutoff_min": 10 * 60 + 45,
-    "smc_orb_require_fvg": False,
-    "smc_orb_require_breakout": False,
-    "smc_orb_require_momentum": False,
-    "smc_orb_require_ema_momentum": False,
-    "smc_orb_momentum_mode": "off",
-    "smc_orb_path_mode": "fvg_or_mom",
-    "smc_orb_fvg_retest_mode": "touch",
-    "smc_orb_bias_mode": "block_opposite",
-    "smc_orb_require_structure": False,
-    "smc_orb_rsi_enabled": True,
-    "smc_orb_rsi_slope": False,
-    "smc_orb_rsi_call_min": 40,
-    "smc_orb_rsi_call_max": 70,
-    "smc_orb_rsi_put_min": 30,
-    "smc_orb_rsi_put_max": 60,
-    "smc_orb_ema_sep_pct": 0.0,
-    "smc_orb_reject_body_min": 0.55,
-    "smc_orb_reject_wick_min": 0.28,
-    "smc_orb_reject_body_max": 0.72,
-    "smc_orb_reject_mode": "body_or_wick",
-    "smc_entry_scan_every": 3,
-    "smc_min_bars_between": 8,
     "smc_max_bars": 15000,
 }
 

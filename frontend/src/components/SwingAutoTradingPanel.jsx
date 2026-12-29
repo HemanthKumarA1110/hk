@@ -7,6 +7,7 @@ import {
 } from '../api'
 import { getEnabledSwingCodes } from './SwingStrategyPanel'
 import SwingStrategyPanel from './SwingStrategyPanel'
+import DynamicTrailingPanel from './scalping/DynamicTrailingPanel'
 
 function formatApiError(err, fallback) {
   const detail = err.response?.data?.detail
@@ -57,6 +58,7 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
   const guards = desk?.guards || {}
   const autoOn = Boolean(cfg.auto_trading_enabled)
   const mode = cfg.strategy_mode || 'ai'
+  const paperMode = desk?.trading_mode === 'paper' || desk?.paper_mode
 
   const updateDraft = (key, value) => {
     setDraft((prev) => ({ ...(prev || cfg), [key]: value }))
@@ -137,7 +139,7 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
             <h3 className="font-semibold text-lg mt-1">Swing Bot</h3>
             <p className="text-xs text-slate-500 mt-1">
               AI picks top Nifty 50 stocks · multi-day delivery holds · strategy/AI exits ·{' '}
-              live orders · background ~60s
+              {paperMode ? 'paper orders' : 'live orders'} · background ~60s
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -170,6 +172,17 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
               {autoOn ? 'Turn OFF' : 'Turn ON'}
             </button>
           </div>
+        </div>
+
+        <div className="mb-4">
+          <DynamicTrailingPanel
+            config={cfg}
+            title="Price trail for swing stocks"
+            description="The stop follows the stock price and never moves down. The strategy stop stays in place until this trail is tighter. Leave this off until you have checked it in paper mode."
+            atrPriceLabel="price"
+            atrIndexLabel="index"
+            onChange={(next) => persistConfig(next)}
+          />
         </div>
 
         {error && <p className="text-rose-400 text-sm mb-3">{error}</p>}
@@ -411,7 +424,8 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
                   <th className="py-1 text-left pr-3">Symbol</th>
                   <th className="py-1 text-left pr-3">Strategy</th>
                   <th className="py-1 text-left pr-3">Qty</th>
-                  <th className="py-1 text-left">Entry</th>
+                  <th className="py-1 text-left pr-3">Entry</th>
+                  <th className="py-1 text-left">Trail SL</th>
                 </tr>
               </thead>
               <tbody>
@@ -420,7 +434,8 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
                     <td className="py-1.5 pr-3 font-medium">{p.symbol?.replace('-EQ', '')}</td>
                     <td className="py-1.5 pr-3 font-mono text-violet-300">{p.strategy_code}</td>
                     <td className="py-1.5 pr-3">{p.qty}</td>
-                    <td className="py-1.5">₹{Number(p.entry).toFixed(2)}</td>
+                    <td className="py-1.5 pr-3">₹{Number(p.entry).toFixed(2)}</td>
+                    <td className="py-1.5">{p.dynamic_sl != null ? `₹${Number(p.dynamic_sl).toFixed(2)}` : '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -435,7 +450,7 @@ export default function SwingAutoTradingPanel({ strategies = [], embedded = fals
             <h3 className="text-lg font-semibold text-violet-300">Enable swing auto trading?</h3>
             <p className="text-sm text-slate-400 mt-3">
               The bot will scan Nifty 50 on daily data, pick top stocks, and place{' '}
-              live delivery orders. Positions may be held for several days.
+              {paperMode ? 'paper' : 'live'} delivery orders. Positions may be held for several days.
               AI mode uses the decision engine for entry/exit — review capital and max loss settings first.
             </p>
             <div className="flex gap-3 mt-6">

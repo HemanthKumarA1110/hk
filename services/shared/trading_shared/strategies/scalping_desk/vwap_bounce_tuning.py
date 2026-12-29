@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-# Nifty 50 — retuned on ~60d Angel One 1m (2026-06-10→08-09).
-# Baseline hardcoded filters fired 0 battle-window trades on this sample.
-# WR-primary viable set: 0.20% VWAP band, deeper CALL prev RSI, color+close-loc,
-# tighter stop (~0.70× profile), smaller target (~0.20× profile mult), hold 12.
-# Pre-tune equivalent defaults kept in comments / LEGACY path via prior commit history.
+# Nifty 50 — retuned on 6m Angel One 1m (2026-05-25→11-21).
+# Promote: tighten VWAP band 0.20→0.15% and cut hold 12→8 (WR 50→71%, PnL −13k→+25k).
 VWAP_BOUNCE_NIFTY_DEFAULTS: dict[str, Any] = {
     "vb_near_atr_mult": 0.0,
-    "vb_near_pct": 0.20,
+    "vb_near_pct": 0.15,
     "vb_call_prev_rsi_max": 42,
     "vb_call_rsi_min": 45,
     "vb_call_rsi_max": 58,
@@ -28,17 +25,17 @@ VWAP_BOUNCE_NIFTY_DEFAULTS: dict[str, Any] = {
     "vb_stop_floor_pct": 0.0002,
     "vb_target_atr_mult": 0.11,  # ≈ target_mult 0.20 × profile 0.55
     "vb_min_target_pts": 8.0,
-    "vb_max_hold_bars": 12,
+    "vb_max_hold_bars": 8,
 }
 
-# Exact pre-tune hardcoded behavior (A/B / rollback).
+# Pre-v29 defaults (0.20% band / hold 12) for A/B rollback.
 VWAP_BOUNCE_NIFTY_LEGACY: dict[str, Any] = {
-    "vb_near_atr_mult": 0.25,
-    "vb_near_pct": 0.0,
-    "vb_call_prev_rsi_max": 45,
+    "vb_near_atr_mult": 0.0,
+    "vb_near_pct": 0.20,
+    "vb_call_prev_rsi_max": 42,
     "vb_call_rsi_min": 45,
     "vb_call_rsi_max": 58,
-    "vb_put_prev_rsi_min": 55,
+    "vb_put_prev_rsi_min": 54,
     "vb_put_rsi_min": 42,
     "vb_put_rsi_max": 55,
     "vb_rsi_turn_min": 0.0,
@@ -46,12 +43,12 @@ VWAP_BOUNCE_NIFTY_LEGACY: dict[str, Any] = {
     "vb_multi_bar": 1,
     "vb_side_mode": "touch",
     "vb_side_displace_atr": 0.0,
-    "vb_close_loc_pct": 0.0,
-    "vb_stop_atr_mult": 1.14,
+    "vb_close_loc_pct": 0.60,
+    "vb_stop_atr_mult": 0.84,
     "vb_stop_floor_pct": 0.0002,
-    "vb_target_atr_mult": 0.2475,
+    "vb_target_atr_mult": 0.11,
     "vb_min_target_pts": 8.0,
-    "vb_max_hold_bars": 8,
+    "vb_max_hold_bars": 12,
 }
 
 # Retuned on ~60d Angel One 1m Bank Nifty (2026-06-10→2026-08-09).

@@ -108,7 +108,8 @@ def test_normalize_drops_removed_nifty_strategies():
     assert cfg["strategy_settings"]["SCALP-SMC-003"]["enabled"] is True
     assert cfg["strategy_settings"]["SCALP-BT-004"]["enabled"] is True
     assert cfg["fixed_strategy_code"] == "SCALP-AD-002"
-    assert cfg["params"]["orb_breakout"]["orb_or_range_min"] == 45.0
+    assert cfg["params"]["orb_breakout"]["orb_or_range_min"] == 55.0
+    assert cfg["params"]["orb_breakout"]["orb_require_ema_slope"] is True
     assert cfg["params"]["orb_breakout"]["orb_prior_mode"] == "off"
     assert cfg["params"]["orb_breakout"]["orb_entry_cutoff_min"] == 14 * 60 + 45
     assert "ema_crossover" not in (cfg.get("params") or {})

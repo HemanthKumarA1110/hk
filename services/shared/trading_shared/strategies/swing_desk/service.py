@@ -19,7 +19,9 @@ from trading_shared.ai.regime import RegimeDetector
 from trading_shared.config import get_settings
 from trading_shared.execution.auto_trading import AutoTradingStore, compute_auto_trade_qty
 from trading_shared.execution.executor import OrderExecutor, OrderRejectedError
-from trading_shared.execution.trading_mode import TradingModeStore
+from trading_shared.execution.paper_engine import PaperTradingEngine
+from trading_shared.execution.trading_mode import MODE_PAPER, TradingModeStore
+from trading_shared.strategies.equity_trailing import row_atr, row_features, update_equity_trail
 from trading_shared.market.redis_bus import MarketRedisBus
 from trading_shared.market.scrip_master import ScripMasterService
 from trading_shared.risk.manager import RiskManager
@@ -68,11 +70,20 @@ class SwingDeskService:
     def _config_key(self) -> str:
         return f"{REDIS_CONFIG_PREFIX}:{self.user_id}"
 
+    def _execution_mode(self) -> str:
+        mode = TradingModeStore(self.settings.REDIS_URL).get(self.user_id)
+        return mode if mode in {"live", MODE_PAPER} else "live"
+
     def _state_key(self) -> str:
+        if self._execution_mode() == MODE_PAPER:
+            return f"{REDIS_STATE_PREFIX}:{self.user_id}:paper"
         return f"{REDIS_STATE_PREFIX}:{self.user_id}"
 
     def _cycle_lock_key(self) -> str:
         return f"{REDIS_CYCLE_LOCK_PREFIX}:{self.user_id}"
+
+    def _paper_blocks_live_orders(self) -> bool:
+        return self._execution_mode() == MODE_PAPER
 
     def get_config(self) -> dict[str, Any]:
         raw = self.redis.get(self._config_key())
@@ -152,7 +163,7 @@ class SwingDeskService:
         return {
             "auto_trading_enabled": enabled,
             "trading_mode": mode,
-            "paper_mode": False,
+            "paper_mode": mode == MODE_PAPER,
             "config": cfg,
         }
 
@@ -172,6 +183,7 @@ class SwingDeskService:
             "state": state,
             "guards": guards,
             "trading_mode": mode,
+            "paper_mode": mode == MODE_PAPER,
             "regime": state.get("regime_detail") or {"regime": state.get("regime")},
             "heat": heat,
             "sector_exposure": sector_counts(state.get("active_positions") or []),
@@ -504,7 +516,23 @@ class SwingDeskService:
             )
 
             try:
-                order = await OrderExecutor(self.db, self.user_id).place_order(payload)
+                paper = self._paper_blocks_live_orders()
+                if paper:
+                    order = self._paper_open(
+                        state,
+                        symbol=symbol,
+                        qty=qty,
+                        mark=entry,
+                        stoploss=stoploss,
+                        target=float((signal.get("targets") or [entry * 1.08])[0]),
+                        strategy=code,
+                    )
+                    if not order.get("ok"):
+                        result["skipped"].append(f"{symbol}: paper fill failed — live order not sent")
+                        continue
+                    entry = float(order["entry"])
+                else:
+                    order = await OrderExecutor(self.db, self.user_id).place_order(payload)
                 position = self._build_position_record(
                     symbol=symbol,
                     token=signal.get("token"),
@@ -618,9 +646,11 @@ class SwingDeskService:
             "strategy_id": strategy_id,
             "entry_idx": entry_idx,
             "entry_time": datetime.now(timezone.utc).isoformat(),
-            "order_id": order.get("broker_order_id") or order.get("id"),
+            "order_id": order.get("broker_order_id") or order.get("order_id") or order.get("id"),
             "attribution": attribution,
             "days_held": 0,
+            "execution_mode": "paper" if order.get("fill_source") == "paper_live_price" else "live",
+            "paper_charges": order.get("charges"),
             **swing_meta,
         }
 
@@ -787,18 +817,22 @@ class SwingDeskService:
 
             try:
                 strategy = get_strategy(strategy_code=code)
+                dynamic_on = bool(cfg.get("dynamic_trailing_enabled"))
                 position_state = {
                     "entry_price": float(pos.get("entry_price") or pos["entry"]),
                     "stoploss": float(pos["stoploss"]),
                     "initial_stop": float(pos.get("initial_stop") or pos["stoploss"]),
                     "entry_idx": int(pos.get("entry_idx") or 0),
                     "max_hold_days": int(pos.get("max_hold_days") or 60),
-                    "trailing_pct": pos.get("trailing_pct"),
-                    "use_chandelier": bool(pos.get("use_chandelier")),
+                    "trailing_pct": None if dynamic_on else pos.get("trailing_pct"),
+                    "use_chandelier": False if dynamic_on else bool(pos.get("use_chandelier")),
                     "chandelier_atr_mult": float(pos.get("chandelier_atr_mult") or 3.0),
                     "peak_close": float(pos.get("peak_close") or pos["entry"]),
                 }
                 hit = strategy.try_exit(position_state, enriched, idx)
+                trail_cfg = cfg.get("dynamic_trailing") or {}
+                if hit and dynamic_on and trail_cfg.get("fixed_target_enabled") is False and str(hit[1]).startswith("target"):
+                    hit = None
                 if hit:
                     exit_price, exit_reason = hit
                     pos["stoploss"] = position_state["stoploss"]
@@ -806,6 +840,22 @@ class SwingDeskService:
                 else:
                     pos["stoploss"] = position_state["stoploss"]
                     pos["peak_close"] = position_state.get("peak_close", pos.get("peak_close"))
+                if exit_price is None and dynamic_on:
+                    trailed = update_equity_trail(
+                        pos,
+                        price=float(row["close"]),
+                        high=float(row.get("high") or row["close"]),
+                        low=float(row.get("low") or row["close"]),
+                        open_price=float(row.get("open") or row["close"]),
+                        config=trail_cfg,
+                        features=row_features(row),
+                        atr=row_atr(row),
+                        stale=float(row["close"] or 0) <= 0,
+                    )
+                    pos.update(trailed["trade"])
+                    if trailed.get("exit") and trailed.get("fill"):
+                        exit_price = float(trailed["fill"])
+                        exit_reason = str(trailed.get("reason") or "dynamic_trail_sl")
             except ValueError:
                 pass
 
@@ -851,20 +901,31 @@ class SwingDeskService:
                 continue
 
             try:
-                payload = OrderCreateRequest(
-                    symbol=symbol,
-                    symboltoken=str(token) if token else None,
-                    exchange="NSE",
-                    side="SELL",
-                    qty=int(pos["qty"]),
-                    order_type="MARKET",
-                    price=exit_price,
-                    product="DELIVERY",
-                )
-                await OrderExecutor(self.db, self.user_id).place_order(payload, is_closing_order=True)
-
-                pnl = (exit_price - float(pos.get("entry_price") or pos["entry"])) * int(pos["qty"])
+                paper = self._paper_blocks_live_orders() or str(pos.get("execution_mode") or "") == "paper"
+                if paper:
+                    closed_fill = self._paper_close(pos, mark=float(exit_price), reason=exit_reason)
+                    if not closed_fill.get("ok"):
+                        result["errors"].append(f"Exit {symbol}: paper fill failed — live exit not sent")
+                        remaining.append(pos)
+                        continue
+                    exit_price = float(closed_fill["exit"])
+                    pnl = float(closed_fill["net_pnl"])
+                else:
+                    payload = OrderCreateRequest(
+                        symbol=symbol,
+                        symboltoken=str(token) if token else None,
+                        exchange="NSE",
+                        side="SELL",
+                        qty=int(pos["qty"]),
+                        order_type="MARKET",
+                        price=exit_price,
+                        product="DELIVERY",
+                    )
+                    await OrderExecutor(self.db, self.user_id).place_order(payload, is_closing_order=True)
+                    pnl = (exit_price - float(pos.get("entry_price") or pos["entry"])) * int(pos["qty"])
                 state["daily_pnl"] = round(float(state.get("daily_pnl") or 0) + pnl, 2)
+                if paper:
+                    state["paper_realized_pnl"] = round(float(state.get("paper_realized_pnl") or 0) + pnl, 2)
                 closed = {
                     **pos,
                     "exit": exit_price,
@@ -893,6 +954,44 @@ class SwingDeskService:
                 remaining.append(pos)
 
         state["active_positions"] = remaining
+
+    def _paper_open(self, state, *, symbol, qty, mark, stoploss, target, strategy) -> dict[str, Any]:
+        engine = PaperTradingEngine(self.db, self.user_id)
+        realized = float(state.get("paper_realized_pnl") or 0)
+        if float(qty) * float(mark) > engine.available_capital(realized):
+            return {"ok": False, "reason": "paper capital"}
+        try:
+            return engine.open_long(
+                instrument="swing",
+                strategy_name=strategy,
+                symbol=symbol,
+                exchange="NSE",
+                quantity=int(qty),
+                mark=float(mark),
+                stop_loss=float(stoploss),
+                target=float(target),
+            )
+        except Exception:
+            logger.exception("Swing paper entry failed for %s", symbol)
+            return {"ok": False}
+
+    def _paper_close(self, pos: dict[str, Any], *, mark: float, reason: str) -> dict[str, Any]:
+        engine = PaperTradingEngine(self.db, self.user_id)
+        try:
+            return engine.close_long(
+                order_id=str(pos.get("order_id") or ""),
+                instrument="swing",
+                strategy_name=str(pos.get("strategy_code") or "swing"),
+                symbol=str(pos.get("symbol") or ""),
+                quantity=int(pos.get("qty") or 0),
+                entry=float(pos.get("entry_price") or pos.get("entry") or 0),
+                mark=float(mark),
+                entry_charges=float(pos.get("paper_charges") or 0),
+                reason=reason,
+            )
+        except Exception:
+            logger.exception("Swing paper exit failed for %s", pos.get("symbol"))
+            return {"ok": False}
 
 
 def run_swing_desk_auto_sync(db: Session, user_id: int) -> dict:

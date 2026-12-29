@@ -13,6 +13,7 @@ import PortfolioPage from './pages/PortfolioPage'
 import LiveTradingPage from './pages/LiveTradingPage'
 import OrdersPage from './pages/OrdersPage'
 import StrategyPage from './pages/StrategyPage'
+import HedgeDeskPage from './pages/HedgeDeskPage'
 import BacktestPage from './pages/BacktestPage'
 import BacktestResultsPage from './pages/BacktestResultsPage'
 import NotepadPage from './pages/NotepadPage'
@@ -52,6 +53,7 @@ function AppShell() {
           <Route path="live" element={<LiveTradingPage />} />
           <Route path="orders" element={<OrdersPage />} />
           <Route path="strategy" element={<StrategyPage />} />
+          <Route path="hedge" element={<HedgeDeskPage />} />
           <Route path="backtest" element={<BacktestPage />} />
           <Route path="backtest/results" element={<BacktestResultsPage />} />
           <Route path="journal" element={<JournalPage />} />

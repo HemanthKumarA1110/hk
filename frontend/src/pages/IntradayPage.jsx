@@ -114,7 +114,7 @@ export default function IntradayPage() {
           <p className="text-cyan-400 text-xs uppercase tracking-widest">Intraday Desk</p>
           <h2 className="text-3xl font-bold mt-1">Live Intraday Setups</h2>
           <p className="text-slate-400 mt-1">
-            ORB · VWAP trend · EMA+RSI · all positions exit by 3:15 PM IST · auto-refresh every 60s
+            ORB · VWAP trend · all positions exit by 3:15 PM IST · auto-refresh every 60s
           </p>
           {payload.generated_at && (
             <p className="text-xs text-slate-500 mt-2">

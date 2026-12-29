@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-_CATALOG_VERSION = 5
+_CATALOG_VERSION = 6
 
+# Live desk catalog (shown on Intraday page).
 STRATEGY_CATALOG: list[dict[str, Any]] = [
     {
         "code": "INTRA-ORB",
@@ -23,15 +24,19 @@ STRATEGY_CATALOG: list[dict[str, Any]] = [
         "family": "intraday",
         "live_default_enabled": True,
     },
-    {
+]
+
+# Research-only codes (not listed on the desk; still resolvable for BT scripts).
+RESEARCH_CATALOG: dict[str, dict[str, Any]] = {
+    "INTRA-ORB-VWAP-ADX": {
         "code": "INTRA-ORB-VWAP-ADX",
         "id": "orb_vwap_adx",
         "label": "ORB + VWAP + ADX",
-        "description": "OR 15m · confirmed OR break/retest · VWAP + EMA20/50 · ADX≥20 · RVOL≥1.3 · score≥75 · ATR/structure stop · 2R · partial@1R · disabled live by default.",
+        "description": "Research-only · OR 15m · VWAP + EMA20/50 · ADX · removed from live desk (no validated edge).",
         "family": "intraday",
         "live_default_enabled": False,
     },
-]
+}
 
 INTRADAY_STRATEGIES = list(STRATEGY_CATALOG)
 
@@ -42,7 +47,7 @@ _ID_INDEX: dict[str, dict[str, Any]] = {row["id"]: row for row in STRATEGY_CATAL
 def catalog_entry(strategy_code: str | None) -> dict[str, Any] | None:
     if not strategy_code:
         return None
-    return _CODE_INDEX.get(strategy_code)
+    return _CODE_INDEX.get(strategy_code) or RESEARCH_CATALOG.get(strategy_code)
 
 
 def strategy_id_for_code(strategy_code: str | None) -> str | None:
@@ -51,7 +56,7 @@ def strategy_id_for_code(strategy_code: str | None) -> str | None:
 
 
 def default_strategy_settings() -> dict[str, dict[str, bool]]:
-    """Per-strategy live toggles. New strategies may opt out via live_default_enabled=False."""
+    """Per-strategy live toggles from the live catalog only."""
     return {
         row["code"]: {"enabled": bool(row.get("live_default_enabled", True))}
         for row in STRATEGY_CATALOG

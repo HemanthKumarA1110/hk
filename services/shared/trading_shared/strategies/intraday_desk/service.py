@@ -18,7 +18,10 @@ from trading_shared.ai.learning import AdaptiveLearner
 from trading_shared.config import get_settings
 from trading_shared.execution.auto_trading import AutoTradingStore, compute_auto_trade_qty
 from trading_shared.execution.executor import OrderExecutor, OrderRejectedError
-from trading_shared.execution.trading_mode import TradingModeStore
+from trading_shared.execution.paper_engine import PaperTradingEngine
+from trading_shared.execution.trading_mode import MODE_PAPER, TradingModeStore
+from trading_shared.strategies.equity_trailing import equity_trailing_defaults, row_atr, row_features, update_equity_trail
+from trading_shared.strategies.scalping_desk.premium_trailing import merge_dynamic_trailing
 from trading_shared.market.redis_bus import MarketRedisBus
 from trading_shared.market.scrip_master import ScripMasterService
 from trading_shared.risk.manager import RiskManager
@@ -49,6 +52,8 @@ def default_desk_config() -> dict[str, Any]:
         "risk_pct": 1.0,
         "top_picks": 10,
         "intraday_strategy_settings": default_strategy_settings(),
+        "dynamic_trailing_enabled": False,
+        "dynamic_trailing": equity_trailing_defaults(),
     }
 
 
@@ -62,8 +67,17 @@ class IntradayDeskService:
     def _config_key(self) -> str:
         return f"{REDIS_CONFIG_PREFIX}:{self.user_id}"
 
+    def _execution_mode(self) -> str:
+        mode = TradingModeStore(self.settings.REDIS_URL).get(self.user_id)
+        return mode if mode in {"live", MODE_PAPER} else "live"
+
     def _state_key(self) -> str:
+        if self._execution_mode() == MODE_PAPER:
+            return f"{REDIS_STATE_PREFIX}:{self.user_id}:paper"
         return f"{REDIS_STATE_PREFIX}:{self.user_id}"
+
+    def _paper_blocks_live_orders(self) -> bool:
+        return self._execution_mode() == MODE_PAPER
 
     def get_config(self) -> dict[str, Any]:
         raw = self.redis.get(self._config_key())
@@ -72,6 +86,8 @@ class IntradayDeskService:
             loaded = json.loads(raw)
             cfg.update({k: v for k, v in loaded.items() if k in cfg or k == "intraday_strategy_settings"})
             cfg["intraday_strategy_settings"] = merge_strategy_settings(loaded)
+            cfg["dynamic_trailing_enabled"] = bool(loaded.get("dynamic_trailing_enabled"))
+        cfg["dynamic_trailing"] = merge_dynamic_trailing(cfg)
         return cfg
 
     def save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -85,9 +101,13 @@ class IntradayDeskService:
             "max_daily_loss_inr",
             "risk_pct",
             "top_picks",
+            "dynamic_trailing_enabled",
         ):
             if updates.get(key) is not None:
                 cfg[key] = updates[key]
+        if isinstance(updates.get("dynamic_trailing"), dict):
+            cfg["dynamic_trailing"] = merge_dynamic_trailing({"dynamic_trailing": updates["dynamic_trailing"]})
+        cfg["dynamic_trailing_enabled"] = bool(cfg.get("dynamic_trailing_enabled"))
         if isinstance(updates.get("intraday_strategy_settings"), dict):
             cfg["intraday_strategy_settings"] = merge_strategy_settings(
                 {"intraday_strategy_settings": updates["intraday_strategy_settings"]}
@@ -144,7 +164,7 @@ class IntradayDeskService:
         return {
             "auto_trading_enabled": enabled,
             "trading_mode": mode,
-            "paper_mode": False,
+            "paper_mode": mode == MODE_PAPER,
         }
 
     def get_desk_payload(self) -> dict[str, Any]:
@@ -157,6 +177,7 @@ class IntradayDeskService:
             "state": state,
             "guards": guards,
             "trading_mode": mode,
+            "paper_mode": mode == MODE_PAPER,
         }
 
     def _build_ai_engine(self) -> DecisionEngine:
@@ -261,7 +282,24 @@ class IntradayDeskService:
             )
 
             try:
-                order = await OrderExecutor(self.db, self.user_id).place_order(payload)
+                paper = self._paper_blocks_live_orders()
+                if paper:
+                    order = self._paper_open(
+                        state,
+                        symbol=symbol,
+                        side=side,
+                        qty=qty,
+                        mark=entry,
+                        stoploss=stoploss,
+                        target=float((signal.get("targets") or [entry])[0]),
+                        strategy=str(signal.get("metadata", {}).get("strategy_code") or "intraday"),
+                    )
+                    if not order.get("ok"):
+                        result["skipped"].append(f"{symbol}: paper fill failed — live order not sent")
+                        continue
+                    entry = float(order["entry"])
+                else:
+                    order = await OrderExecutor(self.db, self.user_id).place_order(payload)
 
                 position = {
                     "symbol": symbol,
@@ -269,12 +307,16 @@ class IntradayDeskService:
                     "side": side,
                     "qty": qty,
                     "entry": entry,
+                    "entry_price": entry,
                     "stoploss": stoploss,
+                    "initial_stoploss": stoploss,
                     "target": float((signal.get("targets") or [entry])[0]),
                     "strategy_code": signal.get("metadata", {}).get("strategy_code"),
                     "strategy_id": signal.get("strategy_name"),
                     "entry_time": datetime.now(timezone.utc).isoformat(),
-                    "order_id": order.get("broker_order_id") or order.get("id"),
+                    "order_id": order.get("broker_order_id") or order.get("order_id") or order.get("id"),
+                    "execution_mode": "paper" if paper else "live",
+                    "paper_charges": order.get("charges") if paper else None,
                 }
                 state.setdefault("active_positions", []).append(position)
                 open_symbols.add(symbol)
@@ -395,13 +437,14 @@ class IntradayDeskService:
                 exit_reason = "eod"
             else:
                 try:
+                    dynamic_on = bool(cfg.get("dynamic_trailing_enabled"))
                     exit_ctx = {
                         "side": pos.get("side", "BUY"),
                         "entry_price": pos["entry"],
                         "stoploss": pos["stoploss"],
                         "initial_stoploss": pos.get("initial_stoploss") or pos["stoploss"],
                         "target": pos.get("target"),
-                        "trailing_pct": pos.get("trailing_pct"),
+                        "trailing_pct": None if dynamic_on else pos.get("trailing_pct"),
                         "highest_price": pos.get("highest_price") or pos["entry"],
                         "lowest_price": pos.get("lowest_price") or pos["entry"],
                         "scaled_out": bool(pos.get("scaled_out")),
@@ -409,6 +452,9 @@ class IntradayDeskService:
                     }
                     strategy = get_strategy(strategy_code=code)
                     hit = strategy.try_exit(exit_ctx, enriched, idx)
+                    trail_cfg = cfg.get("dynamic_trailing") or {}
+                    if hit and dynamic_on and trail_cfg.get("fixed_target_enabled") is False and str(hit[1]).startswith("target"):
+                        hit = None
                     if hit:
                         if len(hit) == 3:
                             exit_price, exit_reason, qty_frac = hit
@@ -436,6 +482,22 @@ class IntradayDeskService:
                             pos["highest_price"] = exit_ctx["highest_price"]
                         if exit_ctx.get("lowest_price") is not None:
                             pos["lowest_price"] = exit_ctx["lowest_price"]
+                    if exit_price is None and dynamic_on:
+                        trailed = update_equity_trail(
+                            pos,
+                            price=float(row["close"]),
+                            high=float(row.get("high") or row["close"]),
+                            low=float(row.get("low") or row["close"]),
+                            open_price=float(row.get("open") or row["close"]),
+                            config=trail_cfg,
+                            features=row_features(row),
+                            atr=row_atr(row),
+                            stale=float(row["close"] or 0) <= 0,
+                        )
+                        pos.update(trailed["trade"])
+                        if trailed.get("exit") and trailed.get("fill"):
+                            exit_price = float(trailed["fill"])
+                            exit_reason = str(trailed.get("reason") or "dynamic_trail_sl")
                 except ValueError:
                     pass
 
@@ -473,22 +535,33 @@ class IntradayDeskService:
                 continue
 
             try:
-                payload = OrderCreateRequest(
-                    symbol=symbol,
-                    symboltoken=str(token) if token else None,
-                    exchange="NSE",
-                    side="SELL" if pos.get("side", "BUY") == "BUY" else "BUY",
-                    qty=int(pos["qty"]),
-                    order_type="MARKET",
-                    price=exit_price,
-                    product="INTRADAY",
-                )
-                await OrderExecutor(self.db, self.user_id).place_order(payload, is_closing_order=True)
-
-                pnl = (exit_price - float(pos["entry"])) * int(pos["qty"])
-                if pos.get("side") == "SELL":
-                    pnl = -pnl
+                paper = self._paper_blocks_live_orders() or str(pos.get("execution_mode") or "") == "paper"
+                if paper:
+                    closed_fill = self._paper_close(pos, mark=float(exit_price), reason=exit_reason)
+                    if not closed_fill.get("ok"):
+                        result["errors"].append(f"Exit {symbol}: paper fill failed — live exit not sent")
+                        remaining.append(pos)
+                        continue
+                    exit_price = float(closed_fill["exit"])
+                    pnl = float(closed_fill["net_pnl"])
+                else:
+                    payload = OrderCreateRequest(
+                        symbol=symbol,
+                        symboltoken=str(token) if token else None,
+                        exchange="NSE",
+                        side="SELL" if pos.get("side", "BUY") == "BUY" else "BUY",
+                        qty=int(pos["qty"]),
+                        order_type="MARKET",
+                        price=exit_price,
+                        product="INTRADAY",
+                    )
+                    await OrderExecutor(self.db, self.user_id).place_order(payload, is_closing_order=True)
+                    pnl = (exit_price - float(pos["entry"])) * int(pos["qty"])
+                    if pos.get("side") == "SELL":
+                        pnl = -pnl
                 state["daily_pnl"] = round(float(state.get("daily_pnl") or 0) + pnl, 2)
+                if paper:
+                    state["paper_realized_pnl"] = round(float(state.get("paper_realized_pnl") or 0) + pnl, 2)
                 closed = {**pos, "exit": exit_price, "exit_reason": exit_reason, "pnl": round(pnl, 2)}
                 state.setdefault("trade_history", []).append(closed)
                 state["trade_history"] = state["trade_history"][-100:]
@@ -499,6 +572,46 @@ class IntradayDeskService:
                 remaining.append(pos)
 
         state["active_positions"] = remaining
+
+    def _paper_open(self, state, *, symbol, side, qty, mark, stoploss, target, strategy) -> dict[str, Any]:
+        engine = PaperTradingEngine(self.db, self.user_id)
+        realized = float(state.get("paper_realized_pnl") or 0)
+        if float(qty) * float(mark) > engine.available_capital(realized):
+            return {"ok": False, "reason": "paper capital"}
+        opener = engine.open_short if str(side).upper() == "SELL" else engine.open_long
+        try:
+            return opener(
+                instrument="intraday",
+                strategy_name=strategy,
+                symbol=symbol,
+                exchange="NSE",
+                quantity=int(qty),
+                mark=float(mark),
+                stop_loss=float(stoploss),
+                target=float(target),
+            )
+        except Exception:
+            logger.exception("Intraday paper entry failed for %s", symbol)
+            return {"ok": False}
+
+    def _paper_close(self, pos: dict[str, Any], *, mark: float, reason: str) -> dict[str, Any]:
+        engine = PaperTradingEngine(self.db, self.user_id)
+        closer = engine.close_short if str(pos.get("side") or "BUY").upper() == "SELL" else engine.close_long
+        try:
+            return closer(
+                order_id=str(pos.get("order_id") or ""),
+                instrument="intraday",
+                strategy_name=str(pos.get("strategy_code") or "intraday"),
+                symbol=str(pos.get("symbol") or ""),
+                quantity=int(pos.get("qty") or 0),
+                entry=float(pos.get("entry") or 0),
+                mark=float(mark),
+                entry_charges=float(pos.get("paper_charges") or 0),
+                reason=reason,
+            )
+        except Exception:
+            logger.exception("Intraday paper exit failed for %s", pos.get("symbol"))
+            return {"ok": False}
 
 
 def run_intraday_desk_auto_sync(db: Session, user_id: int) -> dict:

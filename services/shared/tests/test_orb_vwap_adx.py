@@ -74,13 +74,17 @@ def _enriched(df: pd.DataFrame | None = None) -> pd.DataFrame:
 
 
 def test_catalog_registers_disabled_by_default():
+    from trading_shared.strategies.intraday_desk.catalog import RESEARCH_CATALOG, catalog_entry
+
     codes = [r["code"] for r in STRATEGY_CATALOG]
-    assert "INTRA-ORB-VWAP-ADX" in codes
-    assert codes[:2] == ["INTRA-ORB", "INTRA-VWAP-ORB"]
+    assert "INTRA-ORB-VWAP-ADX" not in codes
+    assert codes == ["INTRA-ORB", "INTRA-VWAP-ORB"]
     settings = default_strategy_settings()
     assert settings["INTRA-ORB"]["enabled"] is True
     assert settings["INTRA-VWAP-ORB"]["enabled"] is True
-    assert settings["INTRA-ORB-VWAP-ADX"]["enabled"] is False
+    assert "INTRA-ORB-VWAP-ADX" not in settings
+    assert "INTRA-ORB-VWAP-ADX" in RESEARCH_CATALOG
+    assert catalog_entry("INTRA-ORB-VWAP-ADX")["id"] == "orb_vwap_adx"
     assert "INTRA-ORB-VWAP-ADX" not in enabled_strategy_codes({"intraday_strategy_settings": settings})
 
 

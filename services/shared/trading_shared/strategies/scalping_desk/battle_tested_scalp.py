@@ -47,9 +47,9 @@ EXPIRY_WEEKDAY: dict[str, int] = {
 
 BATTLE_RISK: dict[str, dict[str, float | int]] = {
     "nifty50": {
-        "stop_pts": 6.0,
-        "target_pts": 12.0,
-        "max_hold_bars": 10,
+        "stop_pts": 7.0,
+        "target_pts": 14.0,
+        "max_hold_bars": 8,
         "orb_minutes": 15,
     },
     "banknifty": {
@@ -451,27 +451,6 @@ def evaluate_orb_breakout(
     if minutes > entry_cutoff:
         return None
 
-    risk = battle_risk(instrument_key)
-    risk = {
-        **risk,
-        "stop_pts": float(p.get("orb_stop_pts") or risk["stop_pts"]),
-        "target_pts": float(p.get("orb_target_pts") or risk["target_pts"]),
-        "max_hold_bars": int(p.get("orb_max_hold_bars") or risk["max_hold_bars"]),
-        "orb_minutes": int(p.get("orb_minutes") or risk.get("orb_minutes") or 15),
-    }
-
-    orb = _session_orb(data, int(risk.get("orb_minutes", 15)))
-    if not orb:
-        return None
-
-    or_range = float(orb["high"] - orb["low"])
-    rmin = float(p.get("orb_or_range_min") or 0)
-    rmax = float(p.get("orb_or_range_max") or 99999)
-    if or_range < rmin:
-        return None
-    if p.get("orb_skip_wide_or") and or_range > rmax:
-        return None
-
     spot = float(row["close"])
     prev_close = float(prev["close"])
     prev_high = float(prev["high"])
@@ -485,11 +464,62 @@ def evaluate_orb_breakout(
     vwap = float(row.get("vwap", spot))
     atr = float(row.get("atr") or 0) or max(spot * 0.0004, 1.0)
 
+    # ATR-scaled risk (V2). Falls back to fixed index points when atr mults are 0.
+    stop_atr_mult = float(p.get("orb_stop_atr_mult") or 0)
+    if stop_atr_mult > 0:
+        stop_pts = max(stop_atr_mult * atr, spot * 0.00015)
+        target_sl_mult = float(p.get("orb_target_sl_mult") or 1.8)
+        target_pts = stop_pts * target_sl_mult
+    else:
+        stop_pts = float(p.get("orb_stop_pts") or battle_risk(instrument_key)["stop_pts"])
+        target_pts = float(p.get("orb_target_pts") or battle_risk(instrument_key)["target_pts"])
+
+    risk = battle_risk(instrument_key)
+    risk = {
+        **risk,
+        "stop_pts": stop_pts,
+        "target_pts": target_pts,
+        "max_hold_bars": int(p.get("orb_max_hold_bars") or risk["max_hold_bars"]),
+        "orb_minutes": int(p.get("orb_minutes") or risk.get("orb_minutes") or 15),
+    }
+
+    orb = _session_orb(data, int(risk.get("orb_minutes", 15)))
+    if not orb:
+        return None
+
+    or_range = float(orb["high"] - orb["low"])
+    or_atr_min = float(p.get("orb_or_range_atr_min") or 0)
+    or_atr_max = float(p.get("orb_or_range_atr_max") or 0)
+    if or_atr_min > 0 or or_atr_max > 0:
+        rmin = or_atr_min * atr if or_atr_min > 0 else 0.0
+        rmax = or_atr_max * atr if or_atr_max > 0 else 99999.0
+    else:
+        rmin = float(p.get("orb_or_range_min") or 0)
+        rmax = float(p.get("orb_or_range_max") or 99999)
+    if or_range < rmin:
+        return None
+    if p.get("orb_skip_wide_or") and or_range > rmax:
+        return None
+
     sep_pct = float(p.get("orb_min_separation_pct") or 0)
     if sep_pct > 0 and abs(ema9 - ema21) / max(spot, 1) * 100 < sep_pct:
         return None
 
-    buffer = spot * float(p.get("orb_buffer_pct") or 0.0003)
+    buffer_atr = float(p.get("orb_buffer_atr_mult") or 0)
+    if buffer_atr > 0:
+        buffer = buffer_atr * atr
+    else:
+        buffer = spot * float(p.get("orb_buffer_pct") or 0.0003)
+
+    # Skip stretched mean-reversion traps — price too far from VWAP.
+    vwap_dist = abs(spot - vwap)
+    max_vwap_atr = float(p.get("orb_max_vwap_dist_atr") or 0)
+    max_vwap_pct = float(p.get("orb_max_vwap_extension_pct") or 0)
+    if max_vwap_atr > 0 and vwap_dist > max_vwap_atr * atr:
+        return None
+    if max_vwap_pct > 0 and vwap_dist / max(spot, 1) > max_vwap_pct:
+        return None
+
     vol_min = float(p.get("orb_vol_min") or 1.35)
     use_vol_spike = bool(p.get("orb_use_vol_spike", False))
     vol_ok = vol_ratio >= vol_min or (use_vol_spike and vol_spike)
@@ -519,7 +549,10 @@ def evaluate_orb_breakout(
     mom_atr = float(p.get("orb_momentum_atr_mult") or 0)
     need_vwap = bool(p.get("orb_require_vwap", False))
     need_rsi_slope = bool(p.get("orb_require_rsi_slope", False))
+    need_ema_slope = bool(p.get("orb_require_ema_slope", False))
+    need_close_outside = bool(p.get("orb_require_close_outside", False))
     min_body = float(p.get("orb_min_body_pct") or 0)
+    ema_slope_bars = max(1, int(p.get("orb_ema_slope_bars") or 3))
 
     def _body_ok(direction: str) -> bool:
         if min_body <= 0:
@@ -544,6 +577,20 @@ def evaluate_orb_breakout(
             return move >= mom_atr * atr
         return _two_bar_momentum(data, direction)
 
+    def _ema_slope_ok(direction: str) -> bool:
+        if not need_ema_slope:
+            return True
+        if len(data) <= ema_slope_bars:
+            return False
+        prev_ema = float(data.iloc[-(ema_slope_bars + 1)]["ema9"])
+        return (ema9 > prev_ema) if direction == "CALL" else (ema9 < prev_ema)
+
+    def _close_outside_ok(direction: str) -> bool:
+        if not need_close_outside:
+            return True
+        cl = float(row["close"])
+        return (cl > orb["high"]) if direction == "CALL" else (cl < orb["low"])
+
     call_prior_ok = True
     put_prior_ok = True
     if prior_mode in ("not_beyond", "c"):
@@ -559,6 +606,8 @@ def evaluate_orb_breakout(
         and float(row["close"]) > float(row["open"])
         and _body_ok("CALL")
         and _momentum_ok("CALL")
+        and _ema_slope_ok("CALL")
+        and _close_outside_ok("CALL")
         and (not need_vwap or spot > vwap)
         and (not need_rsi_slope or rsi_val > prev_rsi)
     )
@@ -571,6 +620,8 @@ def evaluate_orb_breakout(
         and float(row["close"]) < float(row["open"])
         and _body_ok("PUT")
         and _momentum_ok("PUT")
+        and _ema_slope_ok("PUT")
+        and _close_outside_ok("PUT")
         and (not need_vwap or spot < vwap)
         and (not need_rsi_slope or rsi_val < prev_rsi)
     )

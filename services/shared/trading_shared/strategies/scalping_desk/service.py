@@ -30,7 +30,8 @@ from trading_shared.broker.gateway import BrokerAPIError, BrokerAuthError, Broke
 from trading_shared.broker.kotak_neo.exceptions import KotakNeoAPIError, KotakNeoAuthError
 from trading_shared.config import get_settings
 from trading_shared.db.session import SessionLocal
-from trading_shared.execution.trading_mode import TradingModeStore
+from trading_shared.execution.paper_engine import PaperTradingEngine
+from trading_shared.execution.trading_mode import MODE_LIVE, MODE_PAPER, TradingModeStore
 from trading_shared.execution.executor import OrderExecutor, OrderRejectedError
 from trading_shared.execution.qty import (
     NFO_MAX_ORDER_QTY,
@@ -70,6 +71,7 @@ from trading_shared.strategies.scalping_desk.ai_decision import (
     save_optimization_history,
 )
 from trading_shared.strategies.scalping_desk.position_sizer import compute_dynamic_position_size, size_from_signal_context
+from trading_shared.strategies.scalping_desk.premium_trailing import premium_atr, update_premium_trail
 from trading_shared.strategies.scalping_desk.trailing_sl_manager import apply_trailing_to_trade, manage_trailing_sl
 from trading_shared.strategies.scalping_desk.market_regime_classifier import (
     classify_from_market_context,
@@ -86,6 +88,7 @@ from trading_shared.strategies.scalping_desk.expiry_day_handler import (
 )
 from trading_shared.strategies.scalping_desk.daily_stop import (
     apply_daily_stop,
+    apply_fresh_session,
     evaluate_ai_daily_stop,
     maybe_reset_daily_state,
     record_trade_result,
@@ -119,6 +122,7 @@ from trading_shared.strategies.scalping_desk.market_context import build_market_
 from trading_shared.strategies.scalping_desk.constants import (
     AI_CONFIDENCE_ENTER,
     DEFAULT_MAX_LOTS_PER_TRADE,
+    FORCE_EXIT_HOUR_IST,
     HARD_MAX_LOTS_PER_TRADE,
     INSTRUMENTS,
     MIN_OPTION_PREMIUM_INR,
@@ -139,6 +143,7 @@ from trading_shared.strategies.scalping_desk.engine import (
     max_hold_bars,
     normalize_long_premium_levels,
     risk_profile,
+    index_exit_respects_premium,
     should_exit,
     should_exit_index,
 )
@@ -222,7 +227,7 @@ def _entry_bars_held(trade: dict[str, Any], *, candle_count: int = 0) -> int:
     return int(trade.get("bars_held") or 0)
 
 
-def _entered_this_cycle(trade: dict[str, Any], *, grace_sec: int = 20) -> bool:
+def _entered_this_cycle(trade: dict[str, Any], *, grace_sec: float = 1.5) -> bool:
     """Skip same-tick exit checks so a fresh fill is not flattened immediately."""
     entry_time = trade.get("entry_time")
     if not entry_time:
@@ -512,6 +517,21 @@ def default_config(instrument_key: str) -> dict[str, Any]:
         "auto_capital_from_broker": True,
         "capital_utilization_pct": 1.0,
         "expiry_restrictions_enabled": True,
+        "dynamic_trailing_enabled": False,
+        "dynamic_trailing": {
+            "initial_sl_pct": 10.0,
+            "activation_pct": 10.0,
+            "profit_lock_pct": 0.0,
+            "trail_pct": 8.0,
+            "tight_trail_pct": 5.0,
+            "momentum_tightening": True,
+            "fixed_target_enabled": True,
+            "method": "percentage",
+            "trail_points": 8.0,
+            "atr_multiplier": 1.0,
+            "atr_source": "premium",
+            "slippage_pct": 0.05,
+        },
         "battle_session_enabled": True,
         "smc_params": (
             dict(SMC_ORB_FVG_BANK_DEFAULTS)
@@ -541,6 +561,97 @@ def default_config(instrument_key: str) -> dict[str, Any]:
 def _redis_keys(user_id: int, instrument_key: str) -> tuple[str, str]:
     base = f"{REDIS_DESK_PREFIX}:{user_id}:{instrument_key}"
     return f"{base}:config", f"{base}:state"
+
+
+def _broker_flat_key(user_id: int, instrument_key: str) -> str:
+    return f"{REDIS_DESK_PREFIX}:{user_id}:{instrument_key}:broker_flat"
+
+
+_FLAT_SYNC_LOCK = threading.Lock()
+_FLAT_SYNC_INFLIGHT: set[str] = set()
+
+
+def _flat_sync_worker(user_id: int, instrument_key: str, symbols: list[str]) -> None:
+    """Angel getPosition off the desk thread. A slow book must not delay placeOrder."""
+    key = f"{user_id}:{instrument_key}"
+    try:
+        asyncio.run(_store_broker_flat_notes(user_id, instrument_key, symbols))
+    except Exception:
+        logger.debug(
+            "Broker flat sync failed user=%s instrument=%s",
+            user_id,
+            instrument_key,
+            exc_info=True,
+        )
+    finally:
+        with _FLAT_SYNC_LOCK:
+            _FLAT_SYNC_INFLIGHT.discard(key)
+
+
+async def _store_broker_flat_notes(user_id: int, instrument_key: str, symbols: list[str]) -> None:
+    db = SessionLocal()
+    try:
+        rds = redis.from_url(get_settings().REDIS_URL, decode_responses=True)
+        client = await BrokerGateway(db, rds).get_client_for_user(user_id)
+        try:
+            book = await client.get_positions(timeout=3.0, retries=0)
+        except Exception:
+            logger.debug("Background getPosition failed instrument=%s", instrument_key, exc_info=True)
+            return
+        rows = (book or {}).get("data") or []
+        by_symbol = {str(row.get("tradingsymbol") or "").upper(): row for row in rows if isinstance(row, dict)}
+        notes: list[dict[str, Any]] = []
+        for symbol in symbols:
+            row = by_symbol.get(symbol.upper())
+            net = position_netqty(row) if row is not None else 0
+            if net > 0:
+                continue
+            notes.append({"symbol": symbol, "row": row})
+        if notes:
+            rds.setex(_broker_flat_key(user_id, instrument_key), 120, json.dumps(notes, default=str))
+    finally:
+        db.close()
+
+
+_BOOK_FIELDS = (
+    "active_trades",
+    "trade_history",
+    "daily_pnl",
+    "trades_today",
+    "wins_today",
+    "consecutive_wins",
+    "consecutive_losses",
+    "last_trade_at",
+    "trading_day",
+    "paper_realized_pnl",
+    "ai_daily_stop",
+    "ai_daily_stop_reason",
+    "ai_daily_stop_confidence",
+    "ai_daily_stop_at",
+    "session_start_capital",
+    "session_capital_source",
+    "session_capital_broker",
+)
+
+
+def _empty_desk_state() -> dict[str, Any]:
+    return {
+        "signals": [],
+        "active_trades": [],
+        "trade_history": [],
+        "daily_pnl": 0,
+        "trades_today": 0,
+        "wins_today": 0,
+        "consecutive_wins": 0,
+        "consecutive_losses": 0,
+        "last_trade_at": None,
+        "paper_realized_pnl": 0,
+        "stream_connected": False,
+    }
+
+
+def _book_slice(state: dict[str, Any]) -> dict[str, Any]:
+    return {field: state.get(field) for field in _BOOK_FIELDS}
 
 
 def _release_request_db(db: Session | None) -> None:
@@ -577,7 +688,23 @@ class ScalpingDeskService:
         return TradingModeStore(self.settings.REDIS_URL).get(self.user_id)
 
     def resolve_execution_mode(self, strategy_mode: str) -> str:
-        return "live"
+        mode = self.get_trading_mode()
+        return mode if mode in {MODE_LIVE, MODE_PAPER} else MODE_LIVE
+
+    def _paper_key(self) -> str:
+        return f"{REDIS_DESK_PREFIX}:{self.user_id}:{self.instrument_key}:paper"
+
+    def _read_json_state(self, key: str) -> tuple[dict[str, Any], bool]:
+        raw = self.redis.get(key)
+        if not raw:
+            return _empty_desk_state(), True
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError:
+            return _empty_desk_state(), True
+        if not isinstance(loaded, dict):
+            return _empty_desk_state(), True
+        return loaded, False
 
     async def _fetch_broker_available_cash(
         self,
@@ -704,36 +831,95 @@ class ScalpingDeskService:
         return normalized
 
     def get_state(self) -> dict[str, Any]:
-        raw = self.redis.get(self.state_key)
-        corrupted = False
-        if raw:
-            try:
-                state = json.loads(raw)
-            except json.JSONDecodeError:
-                state = None
-                corrupted = True
-        else:
-            state = None
-        if state is None:
-            state = {
-                "signals": [],
-                "active_trades": [],
-                "trade_history": [],
-                "daily_pnl": 0,
-                "trades_today": 0,
-                "wins_today": 0,
-                "consecutive_wins": 0,
-                "consecutive_losses": 0,
-                "last_trade_at": None,
-                "stream_connected": self._stream_connected(),
-            }
+        state, created = self._read_json_state(self.state_key)
+        state["stream_connected"] = state.get("stream_connected", self._stream_connected())
         state = maybe_reset_daily_state(state)
-        if not raw or corrupted:
-            self._save_state(state)
+        if created:
+            self.redis.setex(self.state_key, 86400, json.dumps(state))
+        mode = self.get_trading_mode()
+        if mode == MODE_PAPER:
+            paper, paper_created = self._read_json_state(self._paper_key())
+            paper = maybe_reset_daily_state(paper)
+            if paper_created:
+                self.redis.setex(self._paper_key(), 86400, json.dumps(_book_slice(paper)))
+            for field in _BOOK_FIELDS:
+                state[field] = paper.get(field) if field in paper else _empty_desk_state().get(field)
+            state["_execution_book"] = MODE_PAPER
+        else:
+            state["_execution_book"] = MODE_LIVE
         return state
 
     def _save_state(self, state: dict[str, Any]) -> None:
-        self.redis.setex(self.state_key, 86400, json.dumps(state))
+        book = str(state.get("_execution_book") or self.get_trading_mode())
+        payload = {key: value for key, value in state.items() if key != "_execution_book"}
+        if book == MODE_PAPER:
+            self.redis.setex(self._paper_key(), 86400, json.dumps(_book_slice(payload)))
+            live, _created = self._read_json_state(self.state_key)
+            for key, value in payload.items():
+                if key not in _BOOK_FIELDS:
+                    live[key] = value
+            self.redis.setex(self.state_key, 86400, json.dumps(live))
+            return
+        self.redis.setex(self.state_key, 86400, json.dumps(payload))
+
+    def _schedule_broker_flat_sync(self, state: dict[str, Any]) -> None:
+        if self.get_trading_mode() == MODE_PAPER:
+            return
+        symbols = [
+            str(trade.get("option_symbol") or "")
+            for trade in (state.get("active_trades") or [])
+            if str(trade.get("execution_mode") or "") == "live" and trade.get("option_symbol")
+        ]
+        if not symbols:
+            return
+        last_at = state.get("_broker_flat_sync_at")
+        if last_at:
+            try:
+                ts = datetime.fromisoformat(str(last_at))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - ts < timedelta(seconds=20):
+                    return
+            except ValueError:
+                pass
+        flight = f"{self.user_id}:{self.instrument_key}"
+        with _FLAT_SYNC_LOCK:
+            if flight in _FLAT_SYNC_INFLIGHT:
+                return
+            _FLAT_SYNC_INFLIGHT.add(flight)
+        state["_broker_flat_sync_at"] = datetime.now(timezone.utc).isoformat()
+        threading.Thread(
+            target=_flat_sync_worker,
+            args=(self.user_id, self.instrument_key, symbols),
+            daemon=True,
+        ).start()
+
+    def _apply_broker_flat_notes(self, state: dict[str, Any]) -> None:
+        """Apply a finished background flat check. Redis only — no broker call."""
+        if self.get_trading_mode() == MODE_PAPER:
+            return
+        raw = self.redis.get(_broker_flat_key(self.user_id, self.instrument_key))
+        if not raw:
+            return
+        try:
+            notes = json.loads(raw)
+        except json.JSONDecodeError:
+            self.redis.delete(_broker_flat_key(self.user_id, self.instrument_key))
+            return
+        self.redis.delete(_broker_flat_key(self.user_id, self.instrument_key))
+        by_symbol = {
+            str(note.get("symbol") or "").upper(): note.get("row")
+            for note in notes
+            if isinstance(note, dict)
+        }
+        kept: list[dict[str, Any]] = []
+        for trade in list(state.get("active_trades") or []):
+            symbol = str(trade.get("option_symbol") or "").upper()
+            if symbol and symbol in by_symbol and str(trade.get("execution_mode") or "") == "live":
+                self._book_broker_flat_close(state, trade, row=by_symbol.get(symbol))
+                continue
+            kept.append(trade)
+        state["active_trades"] = kept
 
     def _resolve_option_lot_size(self, token: str | None = None) -> int:
         """Prefer Angel scrip-master lot for the contract; fall back to instrument default."""
@@ -767,7 +953,13 @@ class ScalpingDeskService:
         qty = max(1, lot_size) * self._trade_lot_multiplier(trade)
         return (float(exit_premium) - entry) * qty
 
-    async def _resolve_option_mark_price(self, trade: dict[str, Any], spot: float) -> float:
+    async def _resolve_option_mark_price(
+        self,
+        trade: dict[str, Any],
+        spot: float,
+        *,
+        allow_broker: bool = True,
+    ) -> float:
         """Mark open option with live FO LTP (Redis), then broker LTP — not index-delta estimate."""
         token = str(trade.get("option_token") or "")
         symbol = str(trade.get("option_symbol") or "")
@@ -775,7 +967,17 @@ class ScalpingDeskService:
             tick = self.bus.get_tick(2, token)
             if tick and tick.get("ltp"):
                 trade["mark_source"] = "fo_tick"
+                if tick.get("bid"):
+                    trade["option_bid"] = float(tick["bid"])
                 return float(tick["ltp"])
+        held = float(trade.get("current_ltp") or 0)
+        if not allow_broker:
+            if held > 0:
+                trade["mark_source"] = "desk_mark"
+                return held
+            entry = float(trade.get("entry") or 0)
+            trade["mark_source"] = "entry_hold"
+            return entry if entry > 0 else 0.0
         ltp = await self._fetch_option_ltp_from_broker(symbol, token)
         if ltp and ltp > 0:
             trade["mark_source"] = "broker_ltp"
@@ -1134,6 +1336,8 @@ class ScalpingDeskService:
             "option_execution_policy": config.get("option_execution_policy", "buy_only"),
             "guards": guards,
             "daily_summary": self._daily_summary(state),
+            "session_epoch": state.get("session_epoch"),
+            "session_refreshed_at": state.get("session_refreshed_at"),
             "daily_stop": daily_stop,
             "computed_lots": lots,
             "position_sizing": sizing,
@@ -1345,39 +1549,77 @@ class ScalpingDeskService:
         else:
             state = await self._hydrate_live_open_trades(state, stream_cycle=False)
         active_broker = self._active_broker_id()
+        paper_mode = self.get_trading_mode() == MODE_PAPER
         broker_mismatch = (
-            is_index_scalp_desk(self.instrument_key)
+            not paper_mode
+            and is_index_scalp_desk(self.instrument_key)
             and bool(config.get("auto_capital_from_broker", True))
             and str(state.get("session_capital_broker") or "").lower() != str(active_broker).lower()
         )
         if broker_mismatch:
             state.pop("broker_cash_cached", None)
             state.pop("broker_cash_fetched_at", None)
-        broker_cash = await self._resolve_broker_cash(
-            state, stream_cycle=stream_cycle and not broker_mismatch
-        )
+        if paper_mode:
+            paper_capital = PaperTradingEngine(self.db, self.user_id).available_capital(
+                float(state.get("paper_realized_pnl") or 0)
+            )
+            config = {**config, "auto_capital_from_broker": False, "capital": paper_capital}
+            broker_cash = None
+        else:
+            broker_cash = await self._resolve_broker_cash(
+                state, stream_cycle=stream_cycle and not broker_mismatch
+            )
         state, capital_info = self._sync_capital_context(
             state, config, broker_cash=broker_cash, active_broker=active_broker
         )
 
         timeframe = config.get("timeframe", "1m")
+        inst = self.scrip.index_token(self.meta["underlying"])
+        tick = self.bus.get_tick(1, inst.token) if inst else None
+        spot = float(tick.get("ltp") or 0)
+
+        skip_new_entry = False
+        hot_managed = False
+        if stream_cycle and (state.get("active_trades") or []):
+            self._apply_broker_flat_notes(state)
+        if stream_cycle and (state.get("active_trades") or []):
+            now_ist = datetime.now(IST)
+            force_exit_now = now_ist.hour > FORCE_EXIT_HOUR_IST[0] or (
+                now_ist.hour == FORCE_EXIT_HOUR_IST[0] and now_ist.minute >= FORCE_EXIT_HOUR_IST[1]
+            )
+            state["active_trades"] = await self._update_active_trades(
+                state.get("active_trades", []),
+                pd.DataFrame(),
+                config,
+                force_exit=force_exit_now,
+                desk_state=state,
+                hot=True,
+                spot_override=spot,
+            )
+            self._save_state(state)
+            hot_managed = True
+            if state.get("active_trades"):
+                skip_new_entry = True
+
         if stream_cycle:
-            candles = await self._fetch_stream_candles(timeframe, state)
+            if skip_new_entry:
+                cached = state.get("_stream_candles_cache")
+                candles = list(cached) if isinstance(cached, list) else []
+            else:
+                candles = await self._fetch_stream_candles(timeframe, state)
             self._touch_stream_eval_activity(state, persist=True)
         else:
             candles = await self.fetch_candles(timeframe)
         df = pd.DataFrame(candles) if candles else pd.DataFrame()
-
-        inst = self.scrip.index_token(self.meta["underlying"])
-        tick = self.bus.get_tick(1, inst.token) if inst else None
-        spot = float(tick.get("ltp") if tick else (df.iloc[-1]["close"] if len(df) else 0))
+        if not spot:
+            spot = float(df.iloc[-1]["close"] if len(df) else 0)
 
         chain = self.bus.get_option_chain(self.meta["underlying"]) or {"rows": {}}
         strikes = classify_strikes(chain, spot)
 
         strategy_selection = None
         signal_obj = None
-        if len(df) >= 21:
+        if not skip_new_entry and len(df) >= 21:
             signal_obj, strategy_selection = select_from_catalog(
                 df,
                 timeframe,
@@ -1391,6 +1633,8 @@ class ScalpingDeskService:
             )
 
         market_ctx = (strategy_selection or {}).get("market_context") or {}
+        macro_inputs = config.get("macro_inputs") or state.get("macro_inputs") or {}
+        mtf_context = build_mtf_analysis(df, spot=spot) if len(df) >= 30 else {}
         if not market_ctx and len(df) >= 5:
             market_ctx = build_market_context(
                 df,
@@ -1401,7 +1645,6 @@ class ScalpingDeskService:
                 mtf_context=mtf_context,
                 macro_inputs=macro_inputs,
             )
-        macro_inputs = config.get("macro_inputs") or state.get("macro_inputs") or {}
         market_regime = classify_from_market_context(
             instrument_key=self.instrument_key,
             market_ctx=market_ctx,
@@ -1409,7 +1652,6 @@ class ScalpingDeskService:
             is_expiry=is_instrument_expiry_day(None, self.instrument_key),
         )
         market_ctx = merge_regime_into_context(market_ctx, market_regime)
-        mtf_context = build_mtf_analysis(df, spot=spot) if len(df) >= 30 else {}
         if mtf_context:
             market_ctx = merge_mtf_into_context(market_ctx, mtf_context)
         trend_dir = (mtf_context or {}).get("trend_1h") or market_ctx.get("direction")
@@ -1598,7 +1840,7 @@ class ScalpingDeskService:
                                 entry = await self.enter_trade_from_signal(
                                     signal,
                                     config,
-                                    execution_mode="live",
+                                    execution_mode=self.get_trading_mode(),
                                     strategy_code=code,
                                     state=state,
                                     skip_broker_open_check=stream_cycle,
@@ -1630,15 +1872,20 @@ class ScalpingDeskService:
                                 )
                             self._log_signal_event(state, signal)
 
-        state["active_trades"] = await self._update_active_trades(
-            state.get("active_trades", []),
-            df,
-            config,
-            force_exit=bool(guards.get("force_exit")),
-            desk_state=state,
-        )
-        if stream_cycle:
-            # After placeOrder: sync Angel-flat closes and refresh RMS off the hot path.
+        if not hot_managed:
+            state["active_trades"] = await self._update_active_trades(
+                state.get("active_trades", []),
+                df,
+                config,
+                force_exit=bool(guards.get("force_exit")),
+                desk_state=state,
+            )
+        if stream_cycle and skip_new_entry and state.get("active_trades"):
+            # Manual Angel closes are detected on a side thread. Do not await
+            # getPosition here — that stalls the next stop or entry.
+            self._schedule_broker_flat_sync(state)
+        if stream_cycle and not skip_new_entry:
+            # No open trade, so this book check cannot sit in front of a sell.
             state = await self._hydrate_live_open_trades(state, stream_cycle=True)
             try:
                 cash = await asyncio.wait_for(
@@ -1699,6 +1946,8 @@ class ScalpingDeskService:
             "option_execution_policy": config.get("option_execution_policy", "buy_only"),
             "guards": guards,
             "daily_summary": self._daily_summary(state),
+            "session_epoch": state.get("session_epoch"),
+            "session_refreshed_at": state.get("session_refreshed_at"),
             "daily_stop": daily_stop,
             "computed_lots": lots,
             "position_sizing": sizing,
@@ -1963,12 +2212,19 @@ class ScalpingDeskService:
         *,
         force_exit: bool = False,
         desk_state: dict | None = None,
+        hot: bool = False,
+        spot_override: float | None = None,
     ) -> list[dict]:
         if not active:
             return active
-        data = enrich_candles(df) if df is not None and not df.empty else pd.DataFrame()
-        row = data.iloc[-1] if not data.empty else {}
-        spot = float(row["close"]) if not data.empty else 0.0
+        if hot:
+            data = df if df is not None and not df.empty else pd.DataFrame()
+            row = data.iloc[-1] if not data.empty else {}
+            spot = float(spot_override or 0) or float(row.get("close") or 0)
+        else:
+            data = enrich_candles(df) if df is not None and not df.empty else pd.DataFrame()
+            row = data.iloc[-1] if not data.empty else {}
+            spot = float(spot_override or 0) or (float(row["close"]) if not data.empty else 0.0)
         updated = []
         state = desk_state if desk_state is not None else self.get_state()
 
@@ -1994,7 +2250,9 @@ class ScalpingDeskService:
                 trade["target"] = tgt_px
 
             trailing = {"action": "HOLD"}
-            if not data.empty and spot > 0:
+            in_grace = _entered_this_cycle(trade) and not force_exit
+            dynamic_on = bool(config.get("dynamic_trailing_enabled"))
+            if not dynamic_on and not hot and not data.empty and spot > 0:
                 trailing = manage_trailing_sl(
                     instrument_key=self.instrument_key,
                     trade=trade,
@@ -2006,27 +2264,58 @@ class ScalpingDeskService:
             trail_floor = trade.get("trail_floor_move")
 
             ai_exit = {"action": "HOLD", "confidence": 0}
-            if not data.empty and spot > 0:
+            if not hot and not in_grace and not data.empty and spot > 0:
                 ai_exit = evaluate_ai_exit(
                     trade, spot, bars_held, trailing=trailing, df=data, vwap=float(row.get("vwap") or spot)
                 )
-            option_ltp = await self._resolve_option_mark_price(trade, spot)
-            if _entered_this_cycle(trade) and not force_exit:
-                unrealized = self._option_pnl(trade, option_ltp)
-                trade["current_ltp"] = round(option_ltp, 2)
-                trade["unrealized_pnl"] = round(unrealized, 2)
-                updated.append(trade)
-                continue
-            exit_hit, reason = should_exit(
-                trade["signal_type"],
-                option_ltp,
-                entry_premium,
-                float(trade.get("target") or entry_premium * 1.08),
-                float(trade.get("stoploss") or entry_premium * 0.88),
-                trade.get("indicators") or {},
-            )
-            if not exit_hit and spot > 0:
-                exit_hit, reason = should_exit_index(
+            option_ltp = await self._resolve_option_mark_price(trade, spot, allow_broker=not hot)
+            dynamic_exit = False
+            if dynamic_on and option_ltp > 0 and not in_grace:
+                source = str(trade.get("mark_source") or "")
+                try:
+                    stream_up = bool(self._stream_connected())
+                except Exception:
+                    stream_up = True
+                stale = source == "entry_hold" or (not stream_up and source != "broker_ltp")
+                features = {}
+                if not data.empty and float(row.get("ema9") or 0) > 0:
+                    features = {
+                        "close": float(row.get("close") or spot or 0),
+                        "vwap": float(row.get("vwap") or 0),
+                        "ema9": float(row.get("ema9") or 0),
+                        "ema20": float(row.get("ema21") or row.get("ema20") or 0),
+                        "rsi": float(row.get("rsi14") or row.get("rsi") or 0),
+                        "volume_ratio": float(row.get("volume_ratio") or 1),
+                    }
+                trailed = update_premium_trail(
+                    trade,
+                    price=option_ltp,
+                    bid=float(trade.get("option_bid") or 0) or None,
+                    config=config,
+                    features=features,
+                    premium_atr=premium_atr(trade.get("premium_marks")),
+                    underlying_atr=float(row.get("atr") or 0) if not data.empty else None,
+                    stale=stale,
+                )
+                trade = trailed["trade"]
+                dynamic_exit = bool(trailed.get("exit"))
+                dynamic_reason = str(trailed.get("reason") or "")
+            else:
+                dynamic_reason = ""
+            exit_hit, reason = False, ""
+            if option_ltp > 0:
+                exit_hit, reason = should_exit(
+                    trade["signal_type"],
+                    option_ltp,
+                    entry_premium,
+                    float(trade.get("target") or entry_premium * 1.08),
+                    float(trade.get("stoploss") or entry_premium * 0.88),
+                    trade.get("indicators") or {},
+                )
+            if dynamic_on and reason == "target_hit" and trade.get("fixed_target_enabled") is False:
+                exit_hit, reason = False, ""
+            if not exit_hit and spot > 0 and not in_grace:
+                idx_hit, idx_reason = should_exit_index(
                     trade["signal_type"],
                     spot,
                     entry_spot,
@@ -2036,10 +2325,18 @@ class ScalpingDeskService:
                     max_hold=hold_limit,
                     trail_floor_move=float(trail_floor) if trail_floor is not None else None,
                 )
-            if trailing.get("action") == "EXIT":
+                exit_hit, reason = index_exit_respects_premium(idx_hit, idx_reason, option_ltp)
+            if dynamic_exit and not in_grace:
+                exit_hit = True
+                reason = dynamic_reason or "dynamic_trail_sl"
+            if not in_grace and trailing.get("action") == "EXIT":
                 exit_hit = True
                 reason = trailing.get("reason") or "trail_stop"
-            elif ai_exit.get("action") == "EXIT" and float(ai_exit.get("confidence") or 0) >= AI_CONFIDENCE_ENTER:
+            elif (
+                not in_grace
+                and ai_exit.get("action") == "EXIT"
+                and float(ai_exit.get("confidence") or 0) >= AI_CONFIDENCE_ENTER
+            ):
                 exit_hit = True
                 reason = ai_exit.get("mode") or "ai_quick_exit"
             if force_exit:
@@ -2088,28 +2385,60 @@ class ScalpingDeskService:
                     trade["exit_pending"] = True
                     trade["exit_pending_reason"] = reason or "exit"
                     trade["last_close_error"] = (close_result or {}).get("fill_source") or "close_failed"
+                    if str(trade.get("execution_mode") or "") == MODE_PAPER:
+                        updated.append(trade)
+                        continue
                     # Fall back to direct broker SELL if OrderExecutor path failed (timeout/reject).
+                    # Re-check broker qty first — Insufficient Funds on SELL usually means we are
+                    # already flat and a retry would open a naked short.
                     try:
                         symbol = str(trade.get("option_symbol") or "")
                         token = str(trade.get("option_token") or "")
                         lot_size = self._resolve_option_lot_size(token)
                         qty = await self._live_close_qty(trade, lot_size)
-                        if qty > 0 and symbol and token:
+                        if qty <= 0 and symbol:
+                            book = await self._fetch_position_book(stream_cycle=True)
+                            mark = broker_flat_exit_mark(
+                                trade=trade,
+                                row=position_row_for_symbol(book, symbol),
+                                fo_ltp=float(option_ltp or 0),
+                            )
+                            closed_ok = True
+                            fill_exit = mark["exit"] or option_ltp
+                            close_result = {
+                                "ok": True,
+                                "exit": fill_exit,
+                                "fill_source": mark.get("fill_source") or "flat_after_reject",
+                                "broker_realised": mark.get("broker_realised"),
+                            }
+                            logger.warning(
+                                "Scalping auto-exit treated as flat after reject instrument=%s symbol=%s",
+                                self.instrument_key,
+                                symbol,
+                            )
+                        elif qty > 0 and symbol and token:
+                            book = await self._fetch_position_book(stream_cycle=True)
+                            row = position_row_for_symbol(book, symbol)
+                            close_product = self._close_product_from_row(
+                                row, fallback=str(trade.get("product") or "INTRADAY")
+                            )
                             for chunk in chunk_order_qty(qty, lot_size):
                                 await self._place_direct_close_chunk(
                                     symbol=symbol,
                                     symboltoken=token,
                                     qty=chunk,
                                     exit_premium=option_ltp,
+                                    product=close_product,
                                 )
                             closed_ok = True
                             fill_exit = option_ltp
                             close_result = {"ok": True, "exit": option_ltp, "fill_source": "direct_retry"}
                             logger.warning(
-                                "Scalping auto-exit recovered via direct SELL instrument=%s symbol=%s qty=%s",
+                                "Scalping auto-exit recovered via direct SELL instrument=%s symbol=%s qty=%s product=%s",
                                 self.instrument_key,
                                 symbol,
                                 qty,
+                                close_product,
                             )
                     except Exception:
                         logger.exception(
@@ -2123,7 +2452,10 @@ class ScalpingDeskService:
 
                 fill_exit = float(close_result.get("exit") or fill_exit or 0)
                 broker_realised = close_result.get("broker_realised")
-                if broker_realised is not None:
+                if close_result.get("net_pnl") is not None:
+                    pnl = float(close_result["net_pnl"])
+                    state["paper_realized_pnl"] = round(float(state.get("paper_realized_pnl") or 0) + pnl, 2)
+                elif broker_realised is not None:
                     pnl = float(broker_realised)
                 else:
                     pnl = self._option_pnl(trade, fill_exit)
@@ -2373,7 +2705,7 @@ class ScalpingDeskService:
             "strategy_id": (selection or {}).get("selected_strategy") or config.get("fixed_strategy_id"),
             "market_bias": bias,
             "strategy_family": config.get("strategy_family", "adaptive"),
-            "paper_mode": False,
+            "paper_mode": self.get_trading_mode() == MODE_PAPER,
         }
 
     async def _load_smc_backtest_candles(
@@ -2612,7 +2944,7 @@ class ScalpingDeskService:
         config["auto_trading_enabled"] = False
         config["strategy_label"] = report.get("best_strategy_label") or "SMC Scalping"
         self.save_config(config)
-        return {"ok": True, "config": config, "paper_mode": False}
+        return {"ok": True, "config": config, "paper_mode": self.get_trading_mode() == MODE_PAPER}
 
     async def _fetch_angel_candles_range(
         self, token: str, timeframe: str, from_date: str, to_date: str
@@ -2825,6 +3157,41 @@ class ScalpingDeskService:
             **stream_hint,
         }
 
+    def refresh_auto_session(self) -> dict[str, Any]:
+        """Fresh auto-trade session: ignore prior count/capital-guard history.
+
+        Blocked while a trade is open — resetting counters under a live
+        position would orphan its exit/PnL accounting.
+        """
+        state = self.get_state()
+        if state.get("active_trades"):
+            return {
+                "ok": False,
+                "reason": "Active trade open — close it before starting a fresh session",
+                "active_trades": len(state.get("active_trades") or []),
+            }
+        summary = apply_fresh_session(state)
+        # Clear entry cooldowns so the fresh session can enter immediately.
+        try:
+            self.redis.delete(entry_cooldown_key(self.user_id, self.instrument_key))
+        except Exception:
+            pass
+        try:
+            scan = getattr(self.redis, "scan_iter", None)
+            if callable(scan):
+                pattern = f"scalping:same_strike:{self.user_id}:{self.instrument_key}:*"
+                for key in scan(match=pattern):
+                    self.redis.delete(key)
+        except Exception:
+            pass
+        self._save_state(state)
+        return {
+            "ok": True,
+            "instrument": self.instrument_key,
+            "message": "Fresh auto-trade session started — prior trade count and PnL no longer count toward guards",
+            **summary,
+        }
+
     async def _resolve_option_exit_price(self, trade: dict[str, Any]) -> float | None:
         token = trade.get("option_token")
         if token:
@@ -2887,6 +3254,7 @@ class ScalpingDeskService:
         fill_notional = 0.0
         last_db_id = None
         last_place_ms: float | None = None
+        last_fill_source: str | None = None
         errors: list[str] = []
 
         while remaining >= lot_size:
@@ -2953,6 +3321,8 @@ class ScalpingDeskService:
             filled = int(placed.get("qty") or chunk)
             filled_qty += filled
             remaining -= filled
+            if placed.get("fill_source"):
+                last_fill_source = str(placed["fill_source"])
             oid = str(placed.get("order_id") or "")
             if oid:
                 order_ids.append(oid)
@@ -2994,7 +3364,7 @@ class ScalpingDeskService:
             "order_ids": order_ids,
             "db_id": last_db_id,
             "entry": round(float(avg_entry), 2),
-            "fill_source": "order_book_avg" if fill_notional > 0 else "reference",
+            "fill_source": last_fill_source or ("order_book" if fill_notional > 0 else "reference"),
             "lots": filled_lots,
             "qty": filled_qty,
             "place_latency_ms": last_place_ms,
@@ -3021,13 +3391,17 @@ class ScalpingDeskService:
         )
         t_place0 = time.perf_counter()
         try:
+            # placeOrder is already sent before this returns. A short order-book
+            # poll (stops on the first complete row) records Angel's average so
+            # desk PnL matches the broker. It does not delay the exchange fill.
             order = await asyncio.wait_for(
                 executor.place_order(
                     payload,
                     desk=f"scalping:{self.instrument_key}",
                     lot_size=lot_size,
                     strategy_code=str(signal.get("strategy_code") or ""),
-                    wait_for_fill=False,
+                    wait_for_fill=True,
+                    fill_poll_delays=(0.0, 0.12),
                 ),
                 timeout=float(getattr(self.settings, "SCALPING_PLACE_ORDER_TIMEOUT_SEC", 8.0)),
             )
@@ -3097,6 +3471,98 @@ class ScalpingDeskService:
             "place_latency_ms": place_ms,
         }
 
+    @staticmethod
+    def _close_product_from_row(row: dict[str, Any] | None, fallback: str = "INTRADAY") -> str:
+        """Square-off must use the same Angel product as the open leg."""
+        raw = str((row or {}).get("producttype") or (row or {}).get("product") or fallback or "INTRADAY")
+        key = raw.strip().upper()
+        if key in {"CARRYFORWARD", "NRML", "CF"}:
+            return "CARRYFORWARD"
+        if key in {"DELIVERY", "CNC"}:
+            return "DELIVERY"
+        if key in {"MARGIN"}:
+            return "MARGIN"
+        return "INTRADAY"
+
+    def _paper_market_block(self) -> str | None:
+        stream = self.bus.get_stream_status() or {}
+        if not stream.get("connected"):
+            return "Market stream disconnected — paper entry blocked"
+        age = self._age_seconds(stream.get("last_tick_at"))
+        if age is None or age > 15:
+            return "Market data stale — paper entry blocked"
+        return None
+
+    def _place_paper_buy(
+        self,
+        signal: dict[str, Any],
+        trade: dict[str, Any],
+        *,
+        realized: float = 0,
+    ) -> dict[str, Any]:
+        """Simulate a buy from the latest option price. A failure stays paper."""
+        try:
+            engine = PaperTradingEngine(self.db, self.user_id)
+            qty = int(trade.get("lots") or 0) * int(trade.get("lot_size") or 0)
+            mark = float(signal.get("entry") or trade.get("entry") or 0)
+            cfg = engine.get_config()
+            notional = qty * mark
+            if notional > float(cfg["max_allocation_per_trade"]) and mark > 0:
+                return {
+                    "ok": False,
+                    "reason": [
+                        f"Paper allocation ₹{notional:.0f} exceeds "
+                        f"₹{float(cfg['max_allocation_per_trade']):.0f}"
+                    ],
+                }
+            available = engine.available_capital(realized)
+            if notional > available:
+                return {"ok": False, "reason": ["Paper capital is not enough for this order"]}
+            filled = engine.open_long(
+                instrument=self.instrument_key,
+                strategy_name=str(trade.get("strategy_code") or ""),
+                symbol=str(signal.get("option_symbol") or ""),
+                exchange=self.meta.get("option_exchange") or "NFO",
+                quantity=qty,
+                mark=mark,
+                stop_loss=float(trade.get("stoploss") or 0),
+                target=float(trade.get("target") or 0),
+            )
+            filled["lots"] = int(trade.get("lots") or 0)
+            return filled
+        except Exception as exc:
+            logger.exception("Paper entry failed instrument=%s", self.instrument_key)
+            return {"ok": False, "reason": [f"Paper fill failed: {exc}"]}
+
+    def _close_paper_position(
+        self,
+        trade: dict[str, Any],
+        *,
+        exit_premium: float | None,
+        reason: str,
+    ) -> dict[str, Any]:
+        mark = float(exit_premium or trade.get("current_ltp") or trade.get("entry") or 0)
+        if mark <= 0:
+            return {"ok": False, "fill_source": "paper_no_price", "reason": ["No paper exit price"]}
+        try:
+            lot_size = int(trade.get("lot_size") or self.meta["lot_size"])
+            qty = max(0, int(trade.get("lots") or 0)) * max(1, lot_size)
+            engine = PaperTradingEngine(self.db, self.user_id)
+            return engine.close_long(
+                order_id=str(trade.get("order_id") or ""),
+                instrument=self.instrument_key,
+                strategy_name=str(trade.get("strategy_code") or ""),
+                symbol=str(trade.get("option_symbol") or ""),
+                quantity=qty,
+                entry=float(trade.get("entry") or 0),
+                mark=mark,
+                entry_charges=float(trade.get("paper_charges") or 0),
+                reason=reason,
+            )
+        except Exception as exc:
+            logger.exception("Paper exit failed instrument=%s", self.instrument_key)
+            return {"ok": False, "fill_source": "paper_failed", "reason": [str(exc)]}
+
     async def _close_scalping_option_position(
         self,
         trade: dict[str, Any],
@@ -3104,19 +3570,36 @@ class ScalpingDeskService:
         exit_premium: float | None,
         reason: str,
     ) -> dict[str, Any]:
-        """Close live option position; returns ok + broker fill exit when available."""
+        """Close the option. Paper trades stay on the paper book and never reach Angel."""
+        if str(trade.get("execution_mode") or "") == MODE_PAPER:
+            return self._close_paper_position(trade, exit_premium=exit_premium, reason=reason)
         if trade.get("execution_mode") != "live":
             trade["execution_mode"] = "live"
 
         symbol = str(trade.get("option_symbol") or "")
         lot_size = self._resolve_option_lot_size(str(trade.get("option_token") or ""))
-        qty = await self._live_close_qty(trade, lot_size)
+        # A desk-opened trade already knows qty and product. getPosition before
+        # the SELL added ~1s on 2 Dec after the exit had already fired.
+        own_order = str(trade.get("order_id") or "") not in {"", "broker-sync"}
+        token = str(trade.get("option_token") or "")
+        desk_qty = max(0, int(trade.get("lots") or 0)) * max(1, int(lot_size or trade.get("lot_size") or 1))
+        row = None
+        if own_order and token and desk_qty > 0:
+            book = None
+            close_product = self._close_product_from_row(
+                {"producttype": trade.get("product") or "INTRADAY"}
+            )
+            qty = desk_qty
+        else:
+            book = await self._fetch_position_book(stream_cycle=True)
+            row = position_row_for_symbol(book, symbol)
+            close_product = self._close_product_from_row(row, fallback=str(trade.get("product") or "INTRADAY"))
+            qty = await self._live_close_qty(trade, lot_size, book=book)
         if qty <= 0:
             logger.warning("Scalping live close skipped — broker already flat for %s", symbol)
-            book = await self._fetch_position_book(stream_cycle=True)
             mark = broker_flat_exit_mark(
                 trade=trade,
-                row=position_row_for_symbol(book, symbol),
+                row=row,
                 fo_ltp=float(exit_premium or 0),
             )
             return {
@@ -3130,6 +3613,7 @@ class ScalpingDeskService:
         place_timeout = float(getattr(self.settings, "SCALPING_PLACE_ORDER_TIMEOUT_SEC", 8.0))
         fill_notional = 0.0
         filled_qty = 0
+        close_fill_source: str | None = None
         try:
             for chunk in chunk_order_qty(qty, lot_size):
                 payload = OrderCreateRequest(
@@ -3140,7 +3624,7 @@ class ScalpingDeskService:
                     qty=chunk,
                     order_type="MARKET",
                     price=float(exit_premium or trade.get("entry") or 0),
-                    product="INTRADAY",
+                    product=close_product,
                 )
                 order = await asyncio.wait_for(
                     executor.place_order(
@@ -3148,12 +3632,17 @@ class ScalpingDeskService:
                         desk=f"scalping:{self.instrument_key}",
                         lot_size=lot_size,
                         is_closing_order=True,
-                        wait_for_fill=False,
+                        # Confirm Angel's sell average before booking realized PnL.
+                        # The SELL is already at the exchange; this only reads the avg.
+                        wait_for_fill=True,
+                        fill_poll_delays=(0.0, 0.12),
                     ),
                     timeout=place_timeout,
                 )
                 chunk_fill = float(order.get("fill_price") or order.get("entry") or order.get("price") or 0)
                 chunk_qty = int(order.get("qty") or chunk)
+                if order.get("fill_source"):
+                    close_fill_source = str(order["fill_source"])
                 if chunk_fill > 0 and chunk_qty > 0:
                     fill_notional += chunk_fill * chunk_qty
                     filled_qty += chunk_qty
@@ -3175,7 +3664,7 @@ class ScalpingDeskService:
         return {
             "ok": True,
             "exit": round(float(exit_px), 2) if exit_px else None,
-            "fill_source": "order_book_avg" if filled_qty > 0 and fill_notional > 0 else "mark",
+            "fill_source": close_fill_source or ("order_book" if filled_qty > 0 and fill_notional > 0 else "mark"),
         }
 
     async def _place_direct_close_chunk(
@@ -3185,9 +3674,11 @@ class ScalpingDeskService:
         symboltoken: str,
         qty: int,
         exit_premium: float | None,
+        product: str = "INTRADAY",
     ) -> dict[str, Any]:
         """Emergency exit path that bypasses allocation gates for live closes."""
         client = await BrokerGateway(self.db, self.redis).get_client_for_user(self.user_id)
+        producttype = OrderExecutor._map_product(product)
         request = PlaceOrderRequest(
             variety="NORMAL",
             tradingsymbol=symbol,
@@ -3195,10 +3686,11 @@ class ScalpingDeskService:
             transactiontype="SELL",
             exchange=self.meta.get("option_exchange") or "NFO",
             ordertype="MARKET",
-            producttype="INTRADAY",
+            producttype=producttype,
             duration="DAY",
             price=str(float(exit_premium or 0)),
             quantity=str(int(qty)),
+            stoploss="0",
         )
         return await client.place_order(request)
 
@@ -3225,12 +3717,18 @@ class ScalpingDeskService:
             qty = await self._live_close_qty(trade, lot_size)
             if qty > 0 and symbol and token:
                 try:
+                    book = await self._fetch_position_book(stream_cycle=True)
+                    row = position_row_for_symbol(book, symbol)
+                    close_product = self._close_product_from_row(
+                        row, fallback=str(trade.get("product") or "INTRADAY")
+                    )
                     for chunk in chunk_order_qty(qty, lot_size):
                         await self._place_direct_close_chunk(
                             symbol=symbol,
                             symboltoken=token,
                             qty=chunk,
                             exit_premium=exit_premium,
+                            product=close_product,
                         )
                     closed_ok = True
                     used_direct = True
@@ -3269,19 +3767,36 @@ class ScalpingDeskService:
             "symbol": trade.get("option_symbol"),
         }
 
-    async def _live_close_qty(self, trade: dict[str, Any], lot_size: int) -> int:
-        """Qty for the SELL — desk lots first so exit does not wait on getPosition."""
+    async def _live_close_qty(
+        self,
+        trade: dict[str, Any],
+        lot_size: int,
+        *,
+        book: dict[str, Any] | None = None,
+    ) -> int:
+        """Qty for the SELL close — never exceed live broker long qty.
+
+        Selling desk lots after Angel is already flat opens a naked short and
+        Angel rejects with huge Insufficient Funds (SPAN). Prefer broker netqty;
+        fall back to desk sizing only when the position book is unavailable.
+        Pass ``book`` when the caller already fetched positions to avoid a
+        second getPosition RTT on the exit hot path.
+        """
         lots = max(1, int(trade.get("lots") or 1))
-        desk_qty = lots * max(1, int(lot_size or 1))
-        if desk_qty > 0:
-            return desk_qty
+        lot = max(1, int(lot_size or trade.get("lot_size") or 1))
+        desk_qty = lots * lot
         symbol = str(trade.get("option_symbol") or "")
-        broker_qty, looked_up = await self._broker_net_qty_lookup(symbol)
-        if broker_qty > 0:
-            return broker_qty
+        broker_qty, looked_up = await self._broker_net_qty_lookup(symbol, book=book)
         if looked_up:
-            return 0
-        return 0
+            # Flat at broker → treat as already closed (do not short).
+            if broker_qty <= 0:
+                return 0
+            # Cap to what we actually hold; keep a valid lot multiple.
+            from trading_shared.execution.qty import snap_qty_to_lot
+
+            capped = snap_qty_to_lot(min(desk_qty, broker_qty) if desk_qty > 0 else broker_qty, lot)
+            return max(0, capped)
+        return max(0, desk_qty)
 
     async def _broker_net_qty(self, symbol: str) -> int:
         qty, _looked_up = await self._broker_net_qty_lookup(symbol)
@@ -3517,12 +4032,10 @@ class ScalpingDeskService:
         stream_cycle: bool = False,
     ) -> dict[str, Any]:
         """Recover lost Redis opens from Angel, and close desk trades when Angel is already flat."""
-        has_live_open = any(
-            str(t.get("execution_mode") or "") == "live" for t in (state.get("active_trades") or [])
-        )
-        # Poll fast while a live trade is on the card so an Angel-manual square-off
-        # lands in history within a few seconds instead of looking stuck.
-        min_interval = 3 if has_live_open else 20
+        if self.get_trading_mode() == MODE_PAPER:
+            return state
+        # Do not poll getPosition on the open-trade hot path — it blocks SELL.
+        min_interval = 20
         last_at = state.get("_live_hydrate_at")
         if last_at:
             try:
@@ -3572,6 +4085,11 @@ class ScalpingDeskService:
                         trade["stoploss"] = sl_px
                         trade["target"] = tgt_px
                         changed = True
+                elif float(trade.get("entry") or 0) <= 0:
+                    # Still flat-priced at broker — drop zombie instead of looping SELL rejects.
+                    changed = True
+                    self._book_broker_flat_close(state, trade, row=row)
+                    continue
                 pruned.append(trade)
             state["active_trades"] = pruned
             if changed:
@@ -3595,6 +4113,16 @@ class ScalpingDeskService:
             if net <= 0:
                 continue
             entry = float(row.get("buyavgprice") or row.get("avgnetprice") or row.get("netprice") or 0)
+            # Skip ghost rows with qty but no average — they create entry=0 zombies that
+            # then SELL as naked shorts and get Insufficient Funds rejects.
+            if entry <= 0:
+                logger.warning(
+                    "Skip hydrate of zero-entry broker row instrument=%s symbol=%s net=%s",
+                    self.instrument_key,
+                    symbol,
+                    net,
+                )
+                continue
             sl_px, tgt_px = normalize_long_premium_levels(entry, entry * 1.08, entry * 0.88)
             signal_type = "PUT" if symbol.endswith("PE") else "CALL"
             recovered.append(
@@ -3635,8 +4163,10 @@ class ScalpingDeskService:
         state: dict[str, Any] | None = None,
         skip_broker_open_check: bool = False,
     ) -> dict[str, Any]:
-        """Place a live Angel One entry when a strategy signal is approved."""
-        execution_mode = "live"
+        """Place a scalp entry. Paper fills never call Angel place, modify, or cancel."""
+        execution_mode = self.get_trading_mode()
+        if execution_mode not in {MODE_LIVE, MODE_PAPER}:
+            execution_mode = MODE_LIVE
         desk_state = state if state is not None else self.get_state()
         lock_key = entry_lock_key(self.user_id, self.instrument_key)
         acquired = try_acquire_lock(self.redis, lock_key, ENTRY_LOCK_TTL_SEC)
@@ -3667,7 +4197,14 @@ class ScalpingDeskService:
             )
             if same_strike_blocked:
                 return {"ok": False, "reason": [same_strike_reason or "RANGE_BOUND same-strike cooldown"]}
-            if not skip_broker_open_check:
+            if execution_mode == MODE_PAPER:
+                stale = self._paper_market_block()
+                if stale:
+                    return {"ok": False, "reason": [stale]}
+                paper_cfg = PaperTradingEngine(self.db, self.user_id).get_config()
+                if float(desk_state.get("daily_pnl") or 0) <= -abs(float(paper_cfg["max_daily_loss"])):
+                    return {"ok": False, "reason": ["Paper daily loss limit reached"]}
+            if execution_mode != MODE_PAPER and not skip_broker_open_check:
                 broker_open = await self._live_broker_option_open(
                     symbol, str(self.meta.get("underlying") or "")
                 )
@@ -3681,12 +4218,12 @@ class ScalpingDeskService:
                     }
 
             ind = signal.get("indicators") or {}
-            prefix = "LIVE"
+            prefix = "PAPER" if execution_mode == MODE_PAPER else "LIVE"
             t_entry0 = time.perf_counter()
             # Hot path: Redis tick / signal only — do not await Angel getLTP before placeOrder.
             live_ltp = await self._resolve_option_entry_premium(signal, allow_broker=False)
             option_ltp = float(live_ltp or signal.get("entry") or ind.get("option_ltp") or 0)
-            if option_ltp < float(MIN_OPTION_PREMIUM_INR):
+            if option_ltp < float(MIN_OPTION_PREMIUM_INR) and execution_mode != MODE_PAPER:
                 # Only then pay for a broker LTP round-trip.
                 live_ltp = await self._resolve_option_entry_premium(signal, allow_broker=True)
                 option_ltp = float(live_ltp or option_ltp or 0)
@@ -3722,6 +4259,10 @@ class ScalpingDeskService:
             max_lots = configured_max if configured_max > 0 else default_max
             max_lots = min(max_lots, hard_max)
             lots = min(lots, max_lots)
+            if execution_mode == MODE_PAPER and option_ltp > 0 and lot_size > 0:
+                paper_cfg = PaperTradingEngine(self.db, self.user_id).get_config()
+                alloc_lots = int(float(paper_cfg["max_allocation_per_trade"]) // (lot_size * option_ltp))
+                lots = min(lots, max(alloc_lots, 0))
             if lots < 1:
                 return {"ok": False, "reason": ["Lot size after caps is zero"]}
             trade = {
@@ -3732,6 +4273,7 @@ class ScalpingDeskService:
                 "strategy_code": strategy_code,
                 "lots": lots,
                 "lot_size": lot_size,
+                "product": "INTRADAY",
                 "position_sizing": sizing,
                 "original_stop_pts": ind.get("index_stop_pts") or signal.get("stop_pts"),
                 "entry_time": datetime.now(timezone.utc).isoformat(),
@@ -3744,7 +4286,14 @@ class ScalpingDeskService:
                 "order_id": f"{prefix}-{int(datetime.now(timezone.utc).timestamp())}",
             }
 
-            buy = await self._place_scalping_option_buy(signal, trade, execution_mode=execution_mode)
+            if execution_mode == MODE_PAPER:
+                buy = self._place_paper_buy(
+                    signal,
+                    trade,
+                    realized=float(desk_state.get("paper_realized_pnl") or 0),
+                )
+            else:
+                buy = await self._place_scalping_option_buy(signal, trade, execution_mode=execution_mode)
             entry_ms = round((time.perf_counter() - t_entry0) * 1000.0, 1)
             if buy.get("ok"):
                 buy["entry_latency_ms"] = entry_ms
@@ -3757,9 +4306,10 @@ class ScalpingDeskService:
                     buy.get("fill_source"),
                 )
             if not buy.get("ok"):
-                if execution_mode == "live":
-                    set_entry_cooldown(self.redis, self.user_id, self.instrument_key)
+                set_entry_cooldown(self.redis, self.user_id, self.instrument_key)
                 return buy
+            if buy.get("charges") is not None:
+                trade["paper_charges"] = float(buy["charges"])
             trade["order_id"] = buy.get("order_id") or trade["order_id"]
             if buy.get("order_ids"):
                 trade["order_ids"] = buy["order_ids"]

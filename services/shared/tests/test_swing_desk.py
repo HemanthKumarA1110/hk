@@ -73,11 +73,12 @@ def test_pullback_strategy_not_registered():
     from trading_shared.strategies.swing_desk.strategies import STRATEGY_INSTANCES
     from trading_shared.strategies.swing_desk.catalog import STRATEGY_CATALOG
 
-    # Legacy SWING-PB removed; new independent module is trend_pullback
+    # Legacy SWING-PB and research-only SWING-TREND-PULLBACK removed from live desk
     assert "pullback" not in STRATEGY_INSTANCES
+    assert "trend_pullback" not in STRATEGY_INSTANCES
     assert all(row["code"] != "SWING-PB" for row in STRATEGY_CATALOG)
-    assert "trend_pullback" in STRATEGY_INSTANCES
-    assert any(row["code"] == "SWING-TREND-PULLBACK" for row in STRATEGY_CATALOG)
+    assert all(row["code"] != "SWING-TREND-PULLBACK" for row in STRATEGY_CATALOG)
+    assert [row["code"] for row in STRATEGY_CATALOG] == ["SWING-EMA", "SWING-RSI", "SWING-BO-ATR"]
 
 
 def test_portfolio_backtest_runs_next_day_execution():
@@ -138,13 +139,12 @@ def test_swing_desk_default_config():
     assert cfg["swing_strategy_settings"]["SWING-EMA"]["enabled"] is True
     assert cfg["swing_strategy_settings"]["SWING-RSI"]["enabled"] is True
     assert cfg["swing_strategy_settings"]["SWING-BO-ATR"]["enabled"] is True
-    assert cfg["swing_strategy_settings"]["SWING-TREND-PULLBACK"]["enabled"] is False
+    assert "SWING-TREND-PULLBACK" not in cfg["swing_strategy_settings"]
     assert "SWING-PB" not in cfg["swing_strategy_settings"]
     assert set(cfg["swing_strategy_settings"]) == {
         "SWING-EMA",
         "SWING-RSI",
         "SWING-BO-ATR",
-        "SWING-TREND-PULLBACK",
     }
 
 

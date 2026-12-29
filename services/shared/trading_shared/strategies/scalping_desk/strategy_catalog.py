@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CATALOG_VERSION = 27
+CATALOG_VERSION = 30
 
 STRATEGY_CATALOG: dict[str, dict[str, Any]] = {
     "SCALP-BT-002": {
@@ -35,7 +35,7 @@ STRATEGY_CATALOG: dict[str, dict[str, Any]] = {
         "id": "orb_breakout",
         "family": "battle",
         "label": "ORB Breakout",
-        "description": "Nifty 50 ORB — OR 45–80 pts, ~4pt buffer, EMA8/20, ATR momentum, stop 6 / target 12",
+        "description": "Nifty 50 ORB — OR 55–85, ~3pt buffer, EMA8/20+slope, RSI 55–70/34–46, mom 0.35ATR, stop 7 / target 14",
         "instruments": ["nifty50"],
         "best_regimes": ["TRENDING_UP", "TRENDING_DOWN", "HIGH_VOLATILITY"],
         "clone_of": "SCALP-BT-002",
@@ -45,7 +45,7 @@ STRATEGY_CATALOG: dict[str, dict[str, Any]] = {
         "id": "vwap_bounce",
         "family": "adaptive",
         "label": "VWAP Bounce",
-        "description": "Nifty 50 VWAP bounce — 0.20% band, CALL prev RSI<42, stop~0.70× / target~0.20× profile, hold 12 (60d retuned)",
+        "description": "Nifty 50 VWAP bounce — 0.15% band, CALL prev RSI<42, color+close-loc, hold 8 (6m retuned)",
         "instruments": ["nifty50"],
         "best_regimes": ["RANGING", "LOW_VOLATILITY"],
     },
@@ -64,7 +64,7 @@ STRATEGY_CATALOG: dict[str, dict[str, Any]] = {
         "id": "smc_orb_fvg",
         "family": "smc",
         "label": "SMC ORB + FVG",
-        "description": "Nifty 50 · ORB+FVG · OR≥40 · vol≥1.15x · pad 0.20% · scan 2 · hold 6 (v27)",
+        "description": "Nifty 50 · ORB+FVG · OR 45–90 · vol≥1.15x · pad 0.30% · scan 2 · hold 6 (v30)",
         "instruments": ["nifty50"],
         "best_regimes": ["TRENDING_UP", "TRENDING_DOWN", "HIGH_VOLATILITY"],
     },
@@ -191,6 +191,10 @@ def normalize_desk_config(config: dict[str, Any], instrument_key: str) -> dict[s
     )
 
     cfg = dict(config)
+    from trading_shared.strategies.scalping_desk.premium_trailing import merge_dynamic_trailing
+
+    cfg["dynamic_trailing_enabled"] = bool(cfg.get("dynamic_trailing_enabled"))
+    cfg["dynamic_trailing"] = merge_dynamic_trailing(cfg)
     prev_version = int(cfg.get("catalog_version") or 0)
     cfg["strategy_settings"] = merge_strategy_settings(cfg, instrument_key)
 
@@ -234,7 +238,7 @@ def normalize_desk_config(config: dict[str, Any], instrument_key: str) -> dict[s
             params["orb_breakout"] = dict(ORB_BREAKOUT_NIFTY_DEFAULTS)
             params["vwap_bounce"] = dict(VWAP_BOUNCE_NIFTY_DEFAULTS)
             cfg["smc_params"] = dict(SMC_ORB_FVG_NIFTY_DEFAULTS)
-            # v19+: enable remaining Nifty strategies; v20 adds BT-004 ORB; v21 retunes BT-004; v22 AD-002 vb_*; v23 SMC-003.
+            # v19+: remaining Nifty; v20 BT-004; v21/v28 BT-004; v22/v29 AD-002; v23/v30 SMC-003.
             if prev_version < 20:
                 _force_enable_all()
         else:

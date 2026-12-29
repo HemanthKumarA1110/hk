@@ -7,7 +7,6 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytest
 
-from trading_shared.strategies.swing_desk.backtest import run_swing_portfolio_backtest
 from trading_shared.strategies.swing_desk.exits import layered_exit_check, update_trailing_layers
 from trading_shared.strategies.swing_desk.session import enrich_swing_frame
 from trading_shared.strategies.swing_desk.sizing import atr_stop, volatility_position_qty
@@ -82,18 +81,17 @@ def _inject_pullback_breakout(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def test_trend_pullback_live_disabled_and_registered():
+def test_trend_pullback_removed_from_live_desk():
     from trading_shared.strategies.swing_desk.catalog import STRATEGY_CATALOG
     from trading_shared.strategies.swing_desk.config import default_strategy_settings
-    from trading_shared.strategies.swing_desk.strategies import get_strategy
+    from trading_shared.strategies.swing_desk.strategies import STRATEGY_INSTANCES
 
-    s = get_strategy(strategy_code="SWING-TREND-PULLBACK")
-    assert s.id == "trend_pullback"
-    assert s.cooldown_bars == COOLDOWN_BARS
-    assert default_strategy_settings()["SWING-TREND-PULLBACK"]["enabled"] is False
-    row = next(r for r in STRATEGY_CATALOG if r["code"] == "SWING-TREND-PULLBACK")
-    assert row["live_default_enabled"] is False
-    assert row["label"] == "Trend Pullback Breakout"
+    # Research module remains importable; live catalog / registry no longer expose it
+    assert TrendPullbackStrategy().id == "trend_pullback"
+    assert TrendPullbackStrategy().cooldown_bars == COOLDOWN_BARS
+    assert "SWING-TREND-PULLBACK" not in default_strategy_settings()
+    assert "trend_pullback" not in STRATEGY_INSTANCES
+    assert all(row["code"] != "SWING-TREND-PULLBACK" for row in STRATEGY_CATALOG)
 
 
 def test_missing_data_fail_safe_no_trade():
@@ -220,22 +218,9 @@ def test_no_lookahead_peak_excludes_current():
     assert peak == 3  # 15, not current 20
 
 
-def test_cooldown_blocks_reentry_in_backtest():
-    """Cooldown is enforced in portfolio BT via strategy.cooldown_bars."""
-    strat = TrendPullbackStrategy()
-    assert strat.cooldown_bars == 3
-    frames = {"AAA-EQ": _base_uptrend(280)}
-    # Smoke: backtest runs without error for the new code
-    result = run_swing_portfolio_backtest(
-        frames,
-        "SWING-TREND-PULLBACK",
-        initial_capital=100_000,
-        risk_pct=0.75,
-        max_open_positions=2,
-        use_next_day_execution=True,
-    )
-    assert result["strategy_code"] == "SWING-TREND-PULLBACK"
-    assert "cost_model" in result
+def test_cooldown_attr_on_research_module():
+    """Cooldown remains on the research module even though it is off the live desk."""
+    assert TrendPullbackStrategy().cooldown_bars == 3
 
 
 def test_duplicate_in_position_no_signal():

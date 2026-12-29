@@ -45,6 +45,57 @@ def maybe_reset_daily_state(state: dict[str, Any]) -> dict[str, Any]:
     return state
 
 
+def apply_fresh_session(state: dict[str, Any]) -> dict[str, Any]:
+    """Start a fresh auto-trade session within the same trading day.
+
+    Zeroes every counter the count/capital guards read (trades_today,
+    daily_pnl, win/loss streaks, AI daily stop, last-trade gap, session
+    capital anchor) and archives closed history so it no longer counts.
+    Market/session/expiry/stream guards are untouched. Active trades are
+    the caller's responsibility — never reset under an open position.
+    """
+    before = {
+        "daily_pnl": float(state.get("daily_pnl") or 0),
+        "trades_today": int(state.get("trades_today") or 0),
+        "wins_today": int(state.get("wins_today") or 0),
+        "history_count": len(state.get("trade_history") or []),
+    }
+    now = datetime.now(IST)
+    archived = list(state.get("archived_trade_history") or [])
+    archived.extend(state.get("trade_history") or [])
+    state["archived_trade_history"] = archived[-200:]
+    state["archived_sessions"] = (
+        list(state.get("archived_sessions") or [])
+        + [{"refreshed_at": now.isoformat(), **before}]
+    )[-30:]
+    state["trade_history"] = []
+    state["daily_pnl"] = 0
+    state["trades_today"] = 0
+    state["wins_today"] = 0
+    state["consecutive_wins"] = 0
+    state["consecutive_losses"] = 0
+    state["ai_daily_stop"] = False
+    state["ai_daily_stop_reason"] = None
+    state["ai_daily_stop_confidence"] = 0
+    state["ai_daily_stop_at"] = None
+    state["last_trade_at"] = None
+    state["last_live_entry_failure"] = None
+    state["session_start_capital"] = None
+    state["session_capital_source"] = None
+    state["session_capital_broker"] = None
+    state.pop("broker_cash_cached", None)
+    state.pop("broker_cash_fetched_at", None)
+    state["trading_day"] = trading_day_key(now)
+    state["session_epoch"] = int(state.get("session_epoch") or 0) + 1
+    state["session_refreshed_at"] = now.isoformat()
+    return {
+        "session_epoch": state["session_epoch"],
+        "refreshed_at": state["session_refreshed_at"],
+        "before": before,
+        "archived_trades": before["history_count"],
+    }
+
+
 def today_trade_history(state: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
     """Return closed trades for the current IST trading day only."""
     today = trading_day_key()

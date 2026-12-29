@@ -39,6 +39,21 @@ export default function ActiveTradeCard({ trade, onEmergencyClose, closing = fal
         <span>{barsLeft} bars to time exit</span>
         {trade.mark_source && <span>Mark {trade.mark_source}</span>}
       </div>
+      {trade.dynamic_sl != null && (
+        <div className="mt-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+            <span>Entry ₹{Number(trade.entry || 0).toFixed(2)}</span>
+            <span>High ₹{Number(trade.highest_premium || trade.entry || 0).toFixed(2)}</span>
+            <span>Initial SL ₹{Number(trade.dynamic_initial_sl || 0).toFixed(2)}</span>
+            <span>Trail SL ₹{Number(trade.dynamic_sl || 0).toFixed(2)}</span>
+            <span>Profit {Number(trade.profit_pct || 0).toFixed(1)}%</span>
+            <span>Locked ₹{Number(trade.locked_profit || 0).toFixed(2)}</span>
+            <span>{trade.trailing_active ? 'Trail active' : 'Initial SL'}</span>
+            <span>{trade.trailing_method || 'percentage'} · {trade.momentum_status || 'unknown'}</span>
+          </div>
+          <TrailChart updates={trade.trail_updates || []} />
+        </div>
+      )}
       <div className="mt-3 flex justify-stretch sm:justify-end">
         <button
           type="button"
@@ -50,5 +65,23 @@ export default function ActiveTradeCard({ trade, onEmergencyClose, closing = fal
         </button>
       </div>
     </div>
+  )
+}
+
+function TrailChart({ updates }) {
+  if (!updates.length) return null
+  const values = updates.map((point) => Number(point.sl))
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = max - min || 1
+  const coords = updates.map((point, index) => {
+    const x = (index / Math.max(updates.length - 1, 1)) * 280 + 10
+    const y = 70 - ((Number(point.sl) - min) / span) * 50
+    return `${x},${y}`
+  }).join(' ')
+  return (
+    <svg viewBox="0 0 300 80" className="h-16 w-full rounded bg-slate-950">
+      <polyline fill="none" stroke="#fb7185" strokeWidth="2" points={coords} />
+    </svg>
   )
 }

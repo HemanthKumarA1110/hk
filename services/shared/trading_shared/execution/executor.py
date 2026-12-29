@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 import redis
@@ -57,6 +58,7 @@ class OrderExecutor:
         is_closing_order: bool = False,
         strategy_code: str | None = None,  # noqa: ARG002 — API parity with paper executor
         wait_for_fill: bool = True,
+        fill_poll_delays: tuple[float, ...] | None = None,
     ) -> dict:
         client = await self.session_manager.get_client_for_user(self.user_id)
         symbol, token, exchange = await self._resolve_symbol(
@@ -73,9 +75,14 @@ class OrderExecutor:
         elif entry_price <= 0:
             entry_price = await self._fetch_ltp(client, exchange, symbol, token)
 
-        stoploss = payload.stoploss or self.risk.engine.dynamic_stoploss(
-            entry_price, payload.side, atr=entry_price * 0.005
-        )
+        # Closing square-offs must not attach a non-zero stoploss — Angel can treat
+        # NORMAL+stoploss oddly, and exits should be plain MARKET SELL/BUY.
+        if is_closing_order:
+            stoploss = float(payload.stoploss or 0)
+        else:
+            stoploss = payload.stoploss or self.risk.engine.dynamic_stoploss(
+                entry_price, payload.side, atr=entry_price * 0.005
+            )
         resolved_lot = int(lot_size or self._resolve_lot_size(token, exchange) or 1)
         desk_driven = bool(desk and str(desk).strip()) or (
             str(exchange).upper() == "NFO" and resolved_lot > 1
@@ -143,14 +150,16 @@ class OrderExecutor:
             duration="DAY",
             price=str(payload.price if payload.order_type.upper() == "LIMIT" else 0),
             quantity=str(approved_qty),
-            stoploss=str(stoploss),
+            stoploss="0" if is_closing_order else str(stoploss or 0),
         )
 
+        t_submit0 = time.perf_counter()
         try:
             response = await client.place_order(place_req)
         except (AngelOneAPIError, KotakNeoAPIError, AngelOneAuthError, KotakNeoAuthError, BrokerAuthError) as exc:
             logger.exception("Broker order failed")
             raise OrderRejectedError(str(exc)) from exc
+        submit_ms = round((time.perf_counter() - t_submit0) * 1000.0, 1)
 
         broker_order_id = self._extract_order_id(response)
         order = BrokerOrder(
@@ -178,8 +187,20 @@ class OrderExecutor:
         self.db.refresh(order)
 
         if wait_for_fill:
+            t_poll0 = time.perf_counter()
             outcome = await self._poll_order_outcome(
-                client, str(broker_order_id or ""), fallback_price=entry_price
+                client,
+                str(broker_order_id or ""),
+                fallback_price=entry_price,
+                delays=fill_poll_delays,
+            )
+            poll_ms = round((time.perf_counter() - t_poll0) * 1000.0, 1)
+            logger.info(
+                "Order submit+poll symbol=%s order=%s submit_ms=%s poll_ms=%s wait_for_fill=1",
+                symbol,
+                broker_order_id,
+                submit_ms,
+                poll_ms,
             )
         else:
             # Desk hot path: return immediately after placeOrder.
@@ -201,6 +222,12 @@ class OrderExecutor:
                 "fill_source": fill_source,
                 "status": "submitted",
             }
+            logger.info(
+                "Order submit symbol=%s order=%s submit_ms=%s wait_for_fill=0",
+                symbol,
+                broker_order_id,
+                submit_ms,
+            )
         if outcome.get("rejected"):
             order.status = "rejected"
             order.risk_reason = outcome["rejected"]
@@ -318,6 +345,11 @@ class OrderExecutor:
         if ":" in cleaned:
             exchange, cleaned = cleaned.split(":", 1)
         cleaned = cleaned.replace(" ", "")
+        token = str(symboltoken or "").strip()
+        # Desk already picked the contract. Skip scrip-master load and searchScrip,
+        # both of which sat on the hot path for 1s+ before placeOrder.
+        if token and cleaned and exchange:
+            return cleaned, token, str(exchange).upper()
         if not cleaned.endswith("-EQ") and exchange == "NSE" and not cleaned.endswith("CE") and not cleaned.endswith("PE"):
             cleaned_eq = f"{cleaned}-EQ"
         else:
@@ -419,6 +451,7 @@ class OrderExecutor:
         broker_order_id: str,
         *,
         fallback_price: float,
+        delays: tuple[float, ...] | None = None,
     ) -> dict[str, Any]:
         """Poll order book for rejection or average fill price (Angel / Kotak-shaped rows)."""
         if not broker_order_id:
@@ -426,9 +459,12 @@ class OrderExecutor:
 
         last_avg = 0.0
         last_status = ""
-        # Fast first poll, then back off — keep total well under place_order timeout.
-        for delay in (0.15, 0.35, 0.6, 1.0, 1.5):
-            await asyncio.sleep(delay)
+        # placeOrder has already reached Angel. Desk passes a short schedule so
+        # the fill average is booked without a multi-second wait.
+        schedule = delays if delays is not None else (0.0, 0.12, 0.25)
+        for delay in schedule:
+            if delay > 0:
+                await asyncio.sleep(delay)
             try:
                 book = await client.get_order_book()
             except Exception:
@@ -517,6 +553,9 @@ class OrderExecutor:
             "MARGIN": "MARGIN",
             "CNC": "DELIVERY",
             "MIS": "INTRADAY",
+            # Angel NRML / overnight F&O
+            "CARRYFORWARD": "CARRYFORWARD",
+            "NRML": "CARRYFORWARD",
         }
         return mapping.get(product.upper(), "INTRADAY")
 

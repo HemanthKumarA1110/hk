@@ -18,7 +18,9 @@ def test_merge_smc_orb_fvg_bank_defaults():
 def test_merge_smc_orb_fvg_nifty_volume_and_or_floor():
     merged = merge_smc_orb_fvg_params({}, "nifty50")
     assert merged["volume_min"] == 1.15
-    assert merged["smc_orb_range_min"] == 40.0
+    assert merged["smc_orb_range_min"] == 45.0
+    assert merged["smc_orb_range_max"] == 90.0
+    assert merged["smc_orb_pad_pct"] == 0.003
     assert merged["volume_min"] == SMC_ORB_FVG_NIFTY_DEFAULTS["volume_min"]
     assert merged["smc_orb_range_min"] == SMC_ORB_FVG_NIFTY_DEFAULTS["smc_orb_range_min"]
 
